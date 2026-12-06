@@ -826,6 +826,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-action-status:empty{display:none}
 .update-status-inline{display:flex;align-items:center;gap:6px}
 .update-status-inline p{margin:0}
+#up-lxc-retry-message{margin:8px 0 0;align-items:flex-start;color:var(--warn)}
 .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-end}
 .update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
 .update-release-items li,.update-pr-checks li{margin:4px 0}
@@ -10780,7 +10781,9 @@ RENDER.update=async()=>{
       +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check" disabled>Switch Now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
       +checkIndicatorMarkup('checking')+'<span>Installing<span class="update-progress-dots" aria-hidden="true"></span></span></span></div></div>'
-      +'<p class="help update-action-error" id="up-lxc-retry-message" role="status" hidden></p></section>':'')
+      +'<p class="help update-status-inline update-action-error" id="up-lxc-retry-message" role="status" hidden>'
+      +'<span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span>'
+      +'<span id="up-lxc-retry-detail"></span></p></section>':'')
     +'<section class="card update-advanced" id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden><h3 id="up-advanced-heading">Release Channels &amp; PR Previews</h3>'
     +(browseOnly()
       ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
@@ -11925,15 +11928,17 @@ RENDER.update=async()=>{
     const sameChannel=()=>channel.value===installedChannel();
     const selectedOption=Array.from(channel.options||[]).find(option=>option.value===view.lxcChannel&&!option.disabled);
     if(selectedOption)channel.value=selectedOption.value;
-    const retryMessage=$('#up-lxc-retry-message');
+    const retryMessage=$('#up-lxc-retry-message'), retryDetail=$('#up-lxc-retry-detail');
     const retryLimit=3;
+    let switchUnavailable='';
     const retryCount=()=>view.switchFailures.get(channel.value)||0;
     const showSwitchFailure=()=>{
       const count=retryCount();
-      retryMessage.hidden=count===0;
-      retryMessage.textContent=count>=retryLimit
+      const message=switchUnavailable||(count>=retryLimit
         ?'ROMarr is unable to switch channels. '+systemLogMessage
-        :count?'Something went wrong. Click Switch Now to try again.':'';
+        :count?'Couldn’t switch channels. Click Switch Now to try again.':'');
+      retryMessage.hidden=!message;
+      retryDetail.textContent=message;
     };
     const failedSwitch=selected=>{
       if(channel.value!==selected)return;
@@ -11949,7 +11954,7 @@ RENDER.update=async()=>{
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=lxcSwitchBlocked();
       channel.disabled=blocked;
-      check.disabled=blocked||sameChannel()||!channel.value||retryCount()>=retryLimit;
+      check.disabled=blocked||!!switchUnavailable||sameChannel()||!channel.value||retryCount()>=retryLimit;
       syncPicker();
     };
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
@@ -12147,13 +12152,17 @@ RENDER.update=async()=>{
             saveInstallRecord(null);
             verifyingInstall=false;
             if(installDialog?.open)installDialog.close();
-            failedSwitch(target.channel);
+            if(error.code==='lxc_service_mismatch'){
+              switchUnavailable=error.message;
+              showSwitchFailure();
+            }else failedSwitch(target.channel);
             void poll();
           }
           else if(showsProgress){
             saveInstallRecord(null);
             verifyingInstall=false;
-            showInstallDialog(error.message,true);
+            if(error.code==='lxc_service_mismatch')showInstallDialog('Update Failed',true,error.message);
+            else showInstallDialog(error.message,true);
             void poll();
           }else{
             lxcStatus(error.responseStatus?error.message:'ROMarr stopped responding. Please wait a moment, then reload this page.',true);

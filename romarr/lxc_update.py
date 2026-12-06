@@ -31,6 +31,10 @@ class NoChannelBuild(ValueError):
     """No official build is published for the requested channel."""
 
 
+class ServiceOwnershipError(ValueError):
+    """The request came from an instance outside the installed LXC service."""
+
+
 class WorkerError(RuntimeError):
     """A fixed diagnostic that can be shown in the worker journal."""
 
@@ -231,7 +235,7 @@ def launch(target, *, attempt_id):
     if _run("systemd-detect-virt", "--container") != "lxc":
         raise ValueError("The process is not running in the expected LXC.")
     if _run("systemctl", "show", SERVICE, "--property=MainPID", "--value") != str(os.getpid()):
-        raise ValueError("Install this update from the main ROMarr instance on this LXC.")
+        raise ServiceOwnershipError("This ROMarr instance can’t install updates. No update was started.")
     from urllib.parse import urlsplit
 
     health = update_safety._health_url()

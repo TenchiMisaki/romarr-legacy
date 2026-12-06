@@ -3496,7 +3496,7 @@ const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
 $('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
-const lxcOnly=$('#up-lxc-retry-message').textContent.includes('Click Switch Now to try again.')
+const lxcOnly=$('#up-lxc-retry-detail').textContent.includes('Click Switch Now to try again.')
   &&!$('#up-lxc-status').innerHTML;
 $('#up-channel').value='stable';
 $('#up-channel').onchange();
@@ -4412,10 +4412,10 @@ const j=async url=>{
 const check=$('#up-lxc-check');
 $('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
-return {restored:!check.disabled,applies,status:$('#up-lxc-retry-message').textContent};
+return {restored:!check.disabled,applies,status:$('#up-lxc-retry-detail').textContent};
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
     assert got["restored"] and not got["applies"]
-    assert got["status"] == "Something went wrong. Click Switch Now to try again."
+    assert got["status"] == "Couldn’t switch channels. Click Switch Now to try again."
 
 
 @pytest.mark.parametrize("move_focus", [False, True])
@@ -4695,7 +4695,7 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-const channel=$('#up-lxc-channel'),button=$('#up-lxc-check'),message=$('#up-lxc-retry-message');
+const channel=$('#up-lxc-channel'),button=$('#up-lxc-check'),message=$('#up-lxc-retry-detail');
 channel.value='nightly';
 channel.onchange();
 const states=[];
@@ -4711,7 +4711,7 @@ channel.value='nightly';
 channel.onchange();
 return {states,other,checks,lockedAgain:button.disabled};
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
-    retry = {"disabled": False, "message": "Something went wrong. Click Switch Now to try again."}
+    retry = {"disabled": False, "message": "Couldn’t switch channels. Click Switch Now to try again."}
     locked = {"disabled": True, "message": "ROMarr is unable to switch channels. Check the system log for details."}
     assert got == {
         "states": [retry, retry, locked, locked],
@@ -4719,6 +4719,34 @@ return {states,other,checks,lockedAgain:button.disabled};
         "checks": ["nightly", "nightly", "nightly", "beta"],
         "lockedAgain": True,
     }
+
+
+def test_lxc_switch_service_mismatch_explains_the_refusal_without_retry():
+    """A service mismatch blocks further switches and shows the warning under the controls."""
+    got = _update_actions("""
+globalThis.confirm=()=>true;
+let applies=0;
+const j=async url=>{
+  if(url.endsWith('/lxc/check'))return {ok:true,channel:'stable',tag:'v1.21.0',
+    revision:'a'.repeat(40),receipt:'b'.repeat(32)};
+  if(url.endsWith('/lxc/apply')){
+    applies++;
+    commandResponseStatus=409;
+    return {ok:false,code:'lxc_service_mismatch',error:'This ROMarr instance can’t install updates. No update was started.'};
+  }
+  return data;
+};
+""", """
+const channel=$('#up-lxc-channel'),button=$('#up-lxc-check');
+channel.value='stable';
+await click('#up-lxc-check');
+const markup=$('#page').innerHTML;
+return {applies,disabled:button.disabled,visible:!$('#up-lxc-retry-message').hidden,
+  message:$('#up-lxc-retry-detail').textContent,
+  icon:markup.includes('data-state="warning" aria-hidden="true">⚠</span><span id="up-lxc-retry-detail">')};
+""", _payload(lxc_channel_switch=True, worker_reserved=False))
+    assert got == {"applies": 1, "disabled": True, "visible": True, "icon": True,
+                   "message": "This ROMarr instance can’t install updates. No update was started."}
 
 
 def test_git_install_verifies_a_promotion_on_the_installed_channel():

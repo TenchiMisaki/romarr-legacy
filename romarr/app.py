@@ -13636,6 +13636,8 @@ def make_handler(service: ROMarr):
                               if route.path.endswith("/check") else service.apply_lxc_channel(body))
                 except lxc_update.NoChannelBuild as exc:
                     return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
+                except lxc_update.ServiceOwnershipError as exc:
+                    return self._json(409, {"ok": False, "error": str(exc), "code": "lxc_service_mismatch"})
                 except ValueError as exc:
                     log.warning("LXC update request stopped (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": str(exc)})
