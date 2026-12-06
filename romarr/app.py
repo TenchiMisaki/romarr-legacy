@@ -12773,6 +12773,8 @@ def make_handler(service: ROMarr):
                     return self._json(502, {"error": "Couldn’t check for updates."})
                 if pull_state == "closed":
                     state, message = "unavailable", "This pull request is closed."
+                elif pull_state == "pending":
+                    state, message = "unavailable", "GitHub is still preparing the merge build. Try again shortly."
                 elif latest is None:
                     state, message = "unavailable", "GitHub doesn’t have a verified merge build for this PR."
                 elif latest == revision:
@@ -13811,6 +13813,8 @@ def make_handler(service: ROMarr):
                             service.store.restore_settings(settings)
                     except ValueError as exc:
                         return self._json(400, {"error": str(exc)})
+                    except OSError:
+                        return self._json(503, {"error": "Couldn’t save the restored settings."})
                     service.reload_metadata()
                     service.reload_clients()
                     service.reload_libraries()

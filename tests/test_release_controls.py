@@ -294,6 +294,16 @@ def test_immutable_install_reports_guidance_without_launch(monkeypatch):
     assert not result["ok"] and "separately built" in result["guidance"]
 
 
+
+def test_malformed_catalogue_records_a_controlled_channel_check_failure(monkeypatch):
+    monkeypatch.setattr(controls, "_get", lambda path: {"unexpected": "object"})
+    observed = []
+    service = SimpleNamespace(_record_update_check=lambda *args, **kwargs: observed.append((args, kwargs)))
+    assert controls.check_channel(service, "rc", "1.0.0")["ok"] is False
+    assert observed[0][0] == ("error", "release_catalogue_unavailable")
+    assert observed[0][1]["checked_channel"] == "rc"
+
+
 def test_release_catalogue_checks_later_pages_for_eligible_stable(monkeypatch):
     """A first page full of prereleases must not hide an older stable publication."""
     calls = []
@@ -389,7 +399,8 @@ def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable,
         "number": 42, "state": "open", "head": {"sha": "a" * 40},
         "mergeable": mergeable, "merge_commit_sha": "b" * 40,
     })
-    assert controls.preview_revision("Example/romarr", 42, "merge") == ("open", expected)
+    assert controls.preview_revision("Example/romarr", 42, "merge") == (
+        "pending" if mergeable is None else "open", expected)
 
 
 @pytest.mark.parametrize("value", [[], None, 42, {"head": 1},

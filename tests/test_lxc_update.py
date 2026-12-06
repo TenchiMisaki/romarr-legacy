@@ -286,6 +286,38 @@ def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatc
     assert not (tmp_path / lxc_update.RECOVERY).exists()
 
 
+
+def test_successful_lxc_activation_survives_an_unwritable_receipt(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    monkeypatch.setattr(lxc_update.os, "geteuid", lambda: 0)
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        report = original_stat(path, *args, **kwargs)
+        if path == tmp_path / lxc_update.STATE:
+            fields = list(report)
+            fields[4] = 0
+            return lxc_update.os.stat_result(fields)
+        return report
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(lxc_update, "_run", lambda *_args: "lxc")
+    monkeypatch.setattr(lxc_update, "_prepare", lambda txn, _target: txn)
+    activated = []
+    monkeypatch.setattr(lxc_update, "_activate", lambda *args: activated.append(args))
+
+    def reject_receipt(state, _attempt):
+        assert state == "applied"
+        raise OSError("fixture receipt write failed")
+
+    monkeypatch.setattr(lxc_update, "_result", reject_receipt)
+    lxc_update.run_worker(lxc_update.Target("stable", "v1.21.0", "a" * 40), 123,
+                          "http://127.0.0.1:6868/api/health", "b" * 32)
+    assert len(activated) == 1
+    assert "completion receipt could not be saved" in capsys.readouterr().err
+
+
 def test_health_requires_the_same_pid_on_both_sides_of_each_probe(monkeypatch):
     """A reply received during a restart does not count toward service stability."""
     from contextlib import contextmanager

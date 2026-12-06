@@ -11128,7 +11128,7 @@ RENDER.update=async()=>{
       let requestId=record.requestId||'';
       let requestStartedAt=record.requestStartedAt||0, retries=record.retries||0;
       const verificationTimeout=20000;
-      let verified=false, failure='', failedLxc=null, reachable=false;
+      let verified=false, runningLxc=false, failure='', failedLxc=null, reachable=false;
       try{
         while(currentUpdate()&&Date.now()-record.started<installDeadline){
           const status=await readUpdateStatus(4000);
@@ -11144,6 +11144,9 @@ RENDER.update=async()=>{
             failedLxc=outcome;
             break;
           }
+          runningLxc=Boolean(record.lxc&&record.revision&&status?.build?.source_revision===record.revision
+            &&(status.worker_reserved===false||status.worker_reserved===undefined));
+          if(runningLxc&&(status.check_status?.last_success_request_id===undefined||status.worker_reserved===undefined))break;
           if(status?.worker_reserved===false){
             if(record.unacknowledged&&Date.now()-record.unacknowledged>=15000&&!sameInstalledBuild(status,record)){
               failure='Couldn’t confirm the installation.';
@@ -11188,6 +11191,8 @@ RENDER.update=async()=>{
           const [heading,detail]=failedLxc;
           showInstallDialog(heading,true,detail);
         }
+        else if(runningLxc&&reachable)showInstallDialog('ROMarr Is Running',true,
+          'The selected build is running. The follow-up check couldn’t be confirmed. Use Check Now to try again.');
         else if(record.lxc&&!failure&&!reachable)showInstallDialog('ROMarr Isn’t Responding',true,lxcOfflineMessage);
         else if(record.lxc)showInstallDialog('Something Went Wrong',true,systemLogMessage);
         else showInstallDialog(failure||'Couldn’t confirm the installed build.',true);
@@ -11952,20 +11957,29 @@ RENDER.update=async()=>{
     const selectedOption=Array.from(channel.options||[]).find(option=>option.value===view.lxcChannel&&!option.disabled);
     if(selectedOption)channel.value=selectedOption.value;
     const retryMessage=$('#up-lxc-retry-message'), retryDetail=$('#up-lxc-retry-detail');
-    const retryLimit=3;
-    let switchUnavailable='';
-    const retryCount=()=>view.switchFailures.get(channel.value)||0;
+    const retryLimit=3, retryCooldown=30000;
+    let switchUnavailable='', retryTimer;
+    const retryCount=()=>{
+      const failure=view.switchFailures.get(channel.value);
+      return failure&&failure.until>Date.now()?failure.count:0;
+    };
     const showSwitchFailure=()=>{
+      clearTimeout(retryTimer);
       const count=retryCount();
       const message=switchUnavailable||(count>=retryLimit
-        ?'ROMarr is unable to switch channels. '+systemLogMessage
+        ?'Couldn’t switch channels. Try again in a moment.'
         :count?'Couldn’t switch channels. Click Switch Now to try again.':'');
       retryMessage.hidden=!message;
       retryDetail.textContent=message;
+      if(!switchUnavailable&&count>=retryLimit){
+        retryTimer=setTimeout(()=>{
+          if(currentUpdate()){showSwitchFailure();syncLxcSwitch();}
+        },view.switchFailures.get(channel.value).until-Date.now());
+      }
     };
     const failedSwitch=selected=>{
       if(channel.value!==selected)return;
-      view.switchFailures.set(selected,retryCount()+1);
+      view.switchFailures.set(selected,{count:retryCount()+1,until:Date.now()+retryCooldown});
       lxcStatus('');
       showSwitchFailure();
       syncLxcSwitch();
@@ -12301,7 +12315,9 @@ RENDER.update=async()=>{
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
-      availableReleaseChannels=new Set(items.map(item=>item.stage));
+      const stages=['alpha','beta','rc','stable'];
+      const mostStable=Math.max(-1,...items.map(item=>stages.indexOf(item.stage)));
+      availableReleaseChannels=new Set(stages.slice(0,mostStable+1));
       if(browseOnly()){
         for(const option of channelSelect.options){
           if(!option.value)continue;

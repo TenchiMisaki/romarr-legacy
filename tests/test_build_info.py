@@ -302,10 +302,17 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
             _check_docker_build_steps(changed)
 
 
-def test_update_and_status_apis_expose_same_build_metadata():
-    """Both read-only system APIs must expose the same provenance producer."""
-    source = (ROOT / "romarr/app.py").read_text()
-    assert source.count('"build": get_build_info(VERSION),') == 2
+def test_update_and_status_apis_expose_same_build_metadata(tmp_path, monkeypatch):
+    """Both read-only system APIs return identical provenance for the running build."""
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(build_info, "_generated", lambda: generated())
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"),
+                      "LIBRARY_PATH": str(tmp_path / "roms")})
+    expected = build_info.get_build_info(service.update_status()["running_version"])
+    assert expected["source_revision"] == SHA
+    assert service.status()["build"] == service.update_status()["build"] == expected
 
 
 def test_development_branch_ref_requires_a_name(monkeypatch):

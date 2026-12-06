@@ -92,6 +92,8 @@ def preview_revision(repository, number, ref_kind, *, deadline=None):
     if state != "open":
         raise ValueError("Invalid preview pull request state")
     if ref_kind == "merge":
+        if pull.get("mergeable") is None:
+            return "pending", None
         if pull.get("mergeable") is not True:
             return state, None
         latest = pull.get("merge_commit_sha")

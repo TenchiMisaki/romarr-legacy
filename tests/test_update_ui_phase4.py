@@ -1239,24 +1239,26 @@ return {restarting,unrelated,duringComparison,finished,comparison,matched,change
         assert '<h2 id="update-heading">Updates</h2>' == result["finished"]
 
 
-@pytest.mark.parametrize("running_revision_matches,expected", [(True, True), (False, False)])
+@pytest.mark.parametrize("running_revision_matches,request_id,expected", [
+    (True, "new-check", True), (False, "new-check", False), (True, "other-check", False),
+])
 def test_nightly_install_verification_uses_build_identity_and_does_not_require_dates(
-    running_revision_matches, expected,
+    running_revision_matches, request_id, expected,
 ):
     """Optional dates cannot fail a verified install, and a stale check cannot prove one."""
     start = ui.JS.index("  const sameInstalledBuild=")
     end = ui.JS.index("  const startInstallVerification=", start)
     script = ui.JS[start:end] + """
-const [matches]=JSON.parse(process.argv[2]);
+const [matches,requestId]=JSON.parse(process.argv[2]);
 const target='a'.repeat(40);
 const status={
   build:{source_revision:matches?target:'b'.repeat(40)}, worker_reserved:false,
   check_status:{state:'current',channel:'nightly',in_progress:false,
-    last_success_request_id:'new-check',running_revision:target},
+    last_success_request_id:requestId,running_revision:target},
 };
 console.log(JSON.stringify(verifiedInstallStatus(status,{channel:'nightly',revision:target},'new-check')));
 """
-    assert json.loads(_node(script, [running_revision_matches])) is expected
+    assert json.loads(_node(script, [running_revision_matches, request_id])) is expected
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -2115,10 +2117,13 @@ const blocked=$('#up-plugins').disabled;
 const message=$('#up-plugin-msg').innerHTML;
 await click('#up-plugins');
 failStatus=false;
-await startStatusRead();
+const retry=recoveryTimers.shift();
+if(!retry)throw Error('The controller did not schedule status recovery');
+retry();
 await new Promise(resolve=>setImmediate(resolve));
 return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled};
-""", _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False), plugin_update=True)
+""", _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False), plugin_update=True,
+        timer="const recoveryTimers=[];const setTimeout=(fn,delay)=>{if(delay===1000)recoveryTimers.push(fn);};")
     assert result["batchTimeout"] == 300000
     assert result["blocked"] and result["unlocked"] and result["writes"] == 1
     assert "Couldn’t confirm the plugin update." in result["message"]
@@ -4620,6 +4625,34 @@ return {first,last,returned:snapshot(),html:root.innerHTML};
     })
 
 
+
+def test_rendered_pr_catalogue_row_supplies_the_inspected_number():
+    result = _update_actions('''
+let inspected;
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/prs')return {items:[{number:22,title:'First'},{number:23,title:'Second'}]};
+  if(url==='/api/v1/update/pr'){
+    inspected=JSON.parse(options.body).number;
+    return {number:inspected,title:'Inspected change'};
+  }
+  return data;
+};
+''', '''
+await click('#up-pr-list');
+const choices=$('#up-pr-choices');
+const row=choices.innerHTML.match(/<button[^>]*aria-label="Details for PR #23"[^>]*>/)?.[0];
+if(!row)throw Error('PR #23 detail button did not render');
+const number=row.match(/data-pr-number="([0-9]+)"/)?.[1];
+const controlsId=row.match(/aria-controls="([^"]+)"/)?.[1];
+const button=prButton(Number(number));
+button.setAttribute('aria-controls',controlsId);
+choices.contains=element=>element===button&&choices.innerHTML.includes(row);
+await choices.onclick({target:button});
+return {inspected,expanded:button.getAttribute('aria-expanded')};
+''', _payload(worker_reserved=False))
+    assert result == {"inspected": 23, "expanded": "true"}
+
+
 def test_plugin_check_failure_survives_navigation_and_clears_after_recovery():
     """Keep the last failure on return and replace it with the next check result."""
     result = _update_actions("""
@@ -4717,9 +4750,11 @@ return {heading:heading.innerHTML,detail:note.textContent,closeVisible:close.hid
     }
 
 def test_lxc_switch_stops_after_three_failed_starts_for_the_selected_channel():
-    """A different channel can still be checked after three failed starts."""
+    """A different channel remains available and the locked channel recovers after cooling down."""
     got = _update_actions("""
 const checks=[];
+let clock=0;
+Date.now=()=>clock;
 const j=async(url,options)=>{
   if(url.endsWith('/lxc/check')){
     checks.push(JSON.parse(options.body).channel);
@@ -4742,15 +4777,22 @@ const other={disabled:button.disabled,message:message.textContent};
 await click('#up-lxc-check');
 channel.value='nightly';
 channel.onchange();
-return {states,other,checks,lockedAgain:button.disabled};
-""", _payload(lxc_channel_switch=True, worker_reserved=False))
+const lockedAgain=button.disabled;
+clock=30001;
+const timer=cooldownTimers.pop();
+if(!timer)throw Error('No switch recovery timer scheduled');
+timer();
+return {states,other,checks,lockedAgain,unlocked:!button.disabled};
+""", _payload(lxc_channel_switch=True, worker_reserved=False),
+        timer="const cooldownTimers=[];const setTimeout=(fn,delay)=>{if(delay===30000)cooldownTimers.push(fn);};")
     retry = {"disabled": False, "message": "Couldn’t switch channels. Click Switch Now to try again."}
-    locked = {"disabled": True, "message": "ROMarr is unable to switch channels. Check the system log for details."}
+    locked = {"disabled": True, "message": "Couldn’t switch channels. Try again in a moment."}
     assert got == {
         "states": [retry, retry, locked, locked],
         "other": {"disabled": False, "message": ""},
         "checks": ["nightly", "nightly", "nightly", "beta"],
         "lockedAgain": True,
+        "unlocked": True,
     }
 
 

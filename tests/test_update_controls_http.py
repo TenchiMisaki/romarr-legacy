@@ -40,6 +40,7 @@ def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkey
     ("merge", "open", "a" * 40, "current"),
     ("merge", "open", "b" * 40, "available"),
     ("merge", "open", None, "unavailable"),
+    ("merge", "pending", None, "unavailable"),
 ])
 def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, tmp_path, ref_kind, pull_state, revision, expected):
     """Compare preview provenance without invoking the official release check."""
@@ -278,6 +279,31 @@ def test_update_flags_require_json_booleans_in_config_and_restore(endpoint, key)
     summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()["settings"]
     assert {name: summary[name] for name in settings} == settings
     assert summary["update_channel"] == "stable"
+
+
+
+def test_failed_restore_keeps_the_running_and_saved_settings(endpoint, tmp_path, monkeypatch):
+    import os
+
+    headers = {"X-Api-Key": "test-update-owner"}
+    state = tmp_path / "state.json"
+    assert requests.put(endpoint + "/api/v1/config", headers=headers,
+                        json={"update_check": False}, timeout=5).ok
+    old_state = state.read_bytes()
+    replace = os.replace
+
+    def reject_state_write(source, destination):
+        if destination == state:
+            raise OSError("fixture write failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", reject_state_write)
+    response = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": {"update_check": True}})
+    assert response.status_code == 503
+    assert state.read_bytes() == old_state
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert summary["settings"]["update_check"] is False
 
 
 def test_restoring_old_backup_cannot_mark_a_release_available(endpoint, monkeypatch):

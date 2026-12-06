@@ -440,7 +440,10 @@ def run_worker(target, pid, health, attempt_id):
         except ActivationRefused:
             shutil.rmtree(txn)
             raise
-        _result("applied", attempt_id)
+        try:
+            _result("applied", attempt_id)
+        except OSError:
+            print("ROMarr is healthy, but the completion receipt could not be saved.", file=sys.stderr)
         print(f"ROMarr is healthy on {target.label}. Previous build retained in {txn / 'previous'}.")
 
 

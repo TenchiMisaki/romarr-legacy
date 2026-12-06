@@ -197,7 +197,8 @@ When routing ROMarr through a Gluetun VPN container, keep three rules in mind to
 
 | Tag | What it is |
 |---|---|
-| `latest` | The most recent successful main-branch image build; it can be ahead of the latest release. |
+| `latest` | The newest published Stable release. |
+| `nightly` | The most recent successful main-branch build. |
 | `1.7.0` | The build for release `v1.7.0`. Pin a version when you want to choose when updates happen. |
 | `1.7`, `1` | Moving aliases for the newest published release in that minor/major series. |
 | `sha-<commit>` | A specific build, useful when comparing or rolling back. |
@@ -866,7 +867,7 @@ docker compose up -d
 Your `/config` volume carries settings, history and credentials across. Nothing
 in the image is stateful.
 
-`latest` tracks successful main-branch image builds. Pin a release version or
+`latest` tracks Stable releases. `nightly` tracks successful main-branch image builds. Pin a release version or
 specific build when you want to choose when to update. Automatic container
 updaters follow whichever moving tag you selected; back up `/config` first.
 

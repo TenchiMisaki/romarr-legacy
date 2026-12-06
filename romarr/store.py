@@ -1172,9 +1172,15 @@ class Store:
         """Restore config with the same update-toggle rules as General settings."""
         _validate_update_toggles(settings)
         with self._lock:
+            previous = self.settings.copy()
             self._invalidate_update_check_if_channel_changed(settings)
             self.settings.update(settings)
-            self.save()
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                self.settings.clear()
+                self.settings.update(previous)
+                raise
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Apply a partial settings update.
