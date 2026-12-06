@@ -757,9 +757,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
-.update-preview-checked time{display:inline-block}
+.update-install time{display:inline-block}
 .card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
-.card p.update-install+p.update-install{margin-top:4px}
 #page:has(>.update-overview){max-width:1200px}
 .update-installation-card{container-type:inline-size}
 @media(min-width:821px){.update-installation-card{padding-bottom:10px}}
@@ -10447,7 +10446,7 @@ RENDER.update=async()=>{
     if(typeof value!=='string')return '';
     const date=_parseUtc(value);
     if(!date)return '';
-    return '<time datetime="'+date.toISOString()+'" title="'+esc(value)+'">'+esc(localDateTime(date))+'</time>';
+    return '<time datetime="'+date.toISOString()+'" title="'+esc(value)+'">'+esc(formatDay(date)+' '+localClock.format(date))+'</time>';
   };
   const badge=label=>'<span class="pill'+(label==='ON'?' imported':'')+'">'+esc(label)+'</span>';
   const boolLabel=value=>value===true?'ON':value===false?'OFF':'Unknown';
@@ -10642,7 +10641,6 @@ RENDER.update=async()=>{
       &&previewCheck.latest_revision!==build.source_revision;
     const previewTargetDate=newerPreview?buildDate(previewCheck.latest_date,previewCheck.latest_at)
       :previewCheck?.state==='current'?installedPreviewDate:null;
-    const previewChecked=timeLabel(previewCheck?.checked_at);
     const previewDates=newerPreview
       ?pairedBuildDates(installedPreviewDate,previewTargetDate,build.source_revision,previewCheck.latest_revision)
       :[esc(installedPreviewDate.label),esc(previewTargetDate?.label||'—')];
@@ -10668,7 +10666,8 @@ RENDER.update=async()=>{
       :buildType==='Nightly'?'Nightly'
       :settings.update_channel_managed===true?updateChannelName(settings.update_channel):'Unverified';
     const installedChannelDetail=installedChannel==='Unverified'?'Couldn’t identify the installed channel.':'This is what you’re running now.';
-    const lastSuccess=!previewBuild&&!stale&&comparable&&timeLabel(check.last_success_at);
+    const lastChecked=previewBuild?timeLabel(previewCheck?.checked_at)||'—'
+      :!stale&&comparable&&timeLabel(check.last_success_at);
     const canApply=canInstall(install);
     const detected={...install,can_apply:canApply,method:method==='none'?'':method};
     const activePreview=previewBuild||!!data.preview;
@@ -10724,9 +10723,8 @@ RENDER.update=async()=>{
             (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':''))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
-      +(previewBuild?'<p class="help update-install update-preview-checked">Last checked · '+(previewChecked||'—')+'</p>'
-        :lastSuccess?'<p class="help update-install update-last-success">Last successful check · '+lastSuccess+'</p>':'')
-      +'<p class="help update-install">Installation type: '+esc(kind)+'</p>';
+      +'<p class="help update-install">'+esc(kind)
+      +(lastChecked?' · Last checked '+lastChecked:'')+'</p>';
     const installationMarkup='<section class="card update-installation-card"><h3>About this Installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'

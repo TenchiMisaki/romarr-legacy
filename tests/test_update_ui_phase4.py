@@ -689,8 +689,8 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
 
 @pytest.mark.parametrize(("locale", "zone", "installed", "latest", "last_check"), [
     ("en-US", "America/Los_Angeles", "12-2-2026 · 1:15 AM",
-     "12-2-2026 · 10:42 PM", "12-3-2026 · 5:18 AM"),
-    ("de-DE", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 · 14:18"),
+     "12-2-2026 · 10:42 PM", "12-3-2026 5:18 AM"),
+    ("de-DE", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 14:18"),
 ])
 def test_nightly_comparison_uses_the_browser_calendar_day(locale, zone, installed, latest, last_check):
     html = _update(_payload(
@@ -759,9 +759,8 @@ def test_update_installation_line_only_shows_the_installation_type(kind, label):
         build={"type": "release", "source_ref": "refs/tags/v1.21.0",
                "source_repository": "BlizzHacker/romarr", "source_revision": "a" * 40},
     ))["html"]
-    install_line = f'<p class="help update-install">Installation type: {label}</p>'
+    install_line = f'<p class="help update-install">{label} · Last checked <time'
     assert install_line in html
-    assert html.index('Last successful check · ') < html.index(install_line)
     assert 'refs/tags/v1.21.0' not in html
     assert '<span>Source revision</span>' in html
 
@@ -1839,7 +1838,7 @@ def test_failed_check_displays_last_successful_release_for_the_same_channel():
             "last_success_at": "2026-11-29T12:00:00Z"},
     ))["html"]
     assert "Last known release</span><strong>1.8.2" in html
-    assert "Last successful check" in html
+    assert 'Last checked <time datetime="2026-11-29T12:00:00.000Z"' in html
     assert 'id="up-apply"' not in html and "9.9.9" not in html
 
 
@@ -4118,7 +4117,7 @@ const j=async url=>{
 };
 """, """
 const comparison=()=>$('#up-version-comparison').innerHTML;
-const installed=()=>comparison().split('<p class="help update-install update-preview-checked">',2)[1];
+const installed=()=>comparison().split('<p class="help update-install">',2)[1];
 const before=installed();
 const browseOnly=$('#page').innerHTML.includes('id="up-channel-save" hidden disabled');
 await click('#up-check');
@@ -4141,15 +4140,14 @@ return {before,current,newer,failed,reopened,browseOnly,available,nextBuild:inst
         build={"type": "development", "source_ref": "refs/pull/42/head",
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
     ))
-    assert "Last checked · —" in result["before"]
+    assert "Proxmox LXC · Last checked —" in result["before"]
     assert result["browseOnly"]
-    assert '</div></div><p class="help update-install update-preview-checked">Last checked · ' in result["comparison"]
-    assert '<p class="help update-install">Installation type: Proxmox LXC</p>' in result["before"]
+    assert '</div></div><p class="help update-install">Proxmox LXC · Last checked ' in result["comparison"]
     assert result["available"]
     assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
     assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
     assert result["failed"] == result["reopened"] == result["newer"]
-    assert "Last checked · —" in result["nextBuild"]
+    assert "Last checked —" in result["nextBuild"]
 
 
 def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
