@@ -10728,14 +10728,14 @@ RENDER.update=async()=>{
       +(previewBuild?comparisonCell('Installed build','Development')
           +comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
-        :nightly?comparisonCell('Build type',esc(buildType))
-          +comparisonCell('Installed build date',installedDetail)
+        :nightly?comparisonCell('Installed build date',installedDetail)
           +comparisonCell(!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')
+          +comparisonCell('Build type',esc(buildType))
         :comparisonCell('Installed build',installedDetail)
-          +comparisonCell('Build type',esc(updateBuildType))
           +comparisonCell(verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
-            (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':''))
+            (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':'')
+          +comparisonCell('Build type',esc(updateBuildType)))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
       +'<p class="help update-install">'+esc(installLabel)

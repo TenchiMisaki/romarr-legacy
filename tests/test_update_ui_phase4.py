@@ -747,7 +747,8 @@ def test_nightly_installed_date_comes_from_build_before_checking(english_update_
     build_type = "<span>Build type</span><strong>Nightly</strong>"
     installed = "<span>Installed build date</span><strong>12-2-2026</strong>"
     latest = "<span>Latest build date</span><strong>—</strong>"
-    assert html.index(build_type) < html.index(installed) < html.index(latest)
+    revision = '<span>Source revision</span>'
+    assert html.index(installed) < html.index(latest) < html.index(build_type) < html.index(revision)
 
 
 @pytest.mark.parametrize("reason", ["rate_limited", "nightly_build_changed"])
@@ -791,7 +792,10 @@ def test_update_installation_line_only_shows_the_installation_type(kind, label):
     install_line = f'<p class="help update-install">{label} · Last checked <time'
     assert install_line in html
     assert 'refs/tags/v1.21.0' not in html
-    assert '<span>Source revision</span>' in html
+    headers = ("Installed build", "Latest release", "Build type", "Source revision")
+    positions = [html.index(f"<span>{header}</span>") for header in headers]
+    assert positions == sorted(positions)
+    assert "<span>Build type</span><strong>Stable</strong>" in html
 
 
 def test_installed_channel_is_shown_and_other_releases_can_be_browsed():
