@@ -748,7 +748,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-msg:empty:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
 .update-action-error{color:var(--warn)}
 .update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
-.update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
+.update-comparison>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
 .update-comparison>div+div{border-left:1px solid var(--line)}
 .update-comparison>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
 .update-comparison strong{min-width:0;font-size:14px;line-height:1.25}
