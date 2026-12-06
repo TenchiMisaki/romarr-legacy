@@ -851,6 +851,24 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     const button=$(selector);
     return button.onclick({target:button,currentTarget:button});
   };
+  const prButtons=new Map();
+  const prButton=number=>{
+    if(!prButtons.has(number)){
+      const attrs=new Map([['aria-controls','up-pr-details-'+number]]);
+      const button={dataset:{prNumber:String(number)},disabled:false,
+        setAttribute:(k,v)=>attrs.set(k,v),getAttribute:k=>attrs.get(k)};
+      button.closest=()=>button;
+      prButtons.set(number,button);
+      $('#up-pr-details-'+number).querySelector=()=>({append(){}});
+    }
+    return prButtons.get(number);
+  };
+  const inspectListedPr=number=>{
+    const choices=$('#up-pr-choices');
+    const button=prButton(number);
+    choices.contains=()=>true;
+    return choices.onclick({target:button});
+  };
   const startStatusRead=async()=>{globalThis.startStatusRead();};
   await RENDER.update();
 """ + exercise + """
@@ -932,8 +950,7 @@ const j=async url=>{
   return checked?{...data,install:{kind:'none',can_apply:false}}:data;
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 const enabled=!$('#up-pr-apply').disabled;
 await click('#up-check');
 const disabled=$('#up-pr-apply').disabled;
@@ -961,12 +978,10 @@ const j=async(url,options)=>{
     preview_request_pending:false,worker_reserved:false};
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 const launching=click('#up-pr-apply');
 while(!finishLaunch)await Promise.resolve();
-$('#up-pr-number').value='23';
-await click('#up-pr-inspect');
+await inspectListedPr(23);
 if(data.lost){
   guardChanged=true;
   rejectLaunch(Error('Reply lost'));
@@ -1209,12 +1224,11 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-$('#up-pr-number').value='357';
-const pending=click('#up-pr-inspect');
+const pending=inspectListedPr(357);
 if(!deadline)return {enabled:false,message:''};
 deadline();
 await pending;
-return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-pr-inspection-message').innerHTML};
+return {enabled:!prButton(357).disabled,message:$('#up-pr-inspection-message').innerHTML};
 """, _payload())
     assert result["enabled"]
     assert "The request timed out." in result["message"]
@@ -1459,8 +1473,7 @@ const j=async url=>{
 };
 """, """
 if(!data.preview){
-  $('#up-pr-number').value='22';
-  await click('#up-pr-inspect');
+  await inspectListedPr(22);
   $('#up-pr-ack').value='APPLY PR #22';
 }
 const previewAction=data.preview?'#up-pr-restore':'#up-pr-apply';
@@ -1542,8 +1555,7 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 $('#up-pr-ack').value='APPLY PR #22';
 const launch=click('#up-pr-apply');
 while(!resumePreview)await Promise.resolve();
@@ -1905,7 +1917,7 @@ return {message:$(message).innerHTML,enabled:!$(data.catalog).disabled};
 
 
 @pytest.mark.parametrize("catalogue_error", [False, True])
-def test_pr_search_is_hidden_without_open_pull_requests(catalogue_error):
+def test_pr_list_recovers_after_an_empty_or_unavailable_catalogue(catalogue_error):
     """Hide the search when browsing returns no results or cannot load the catalogue."""
     result = _update_actions("""
 let browses=0;
@@ -1926,10 +1938,10 @@ return {hidden,message,browses,visible:!$('#up-pr-browser').hidden,html:root.inn
     assert result["hidden"]
     assert ("Catalogue unavailable" if catalogue_error else "No open pull requests") in result["message"]
     assert result["browses"] == 2 and result["visible"]
-    assert result["html"].index('id="up-pr-pages"') < result["html"].index('id="up-pr-search"')
-    assert '<details id="up-pr-search"' not in result["html"]
-    assert 'placeholder="PR number" aria-label="PR number"' in result["html"]
-    assert result["html"].index('id="up-pr-number"') < result["html"].index('id="up-pr-inspect">Search</button>')
+    assert 'id="up-pr-pages"' in result["html"]
+    assert 'id="up-pr-search"' not in result["html"]
+    assert 'id="up-pr-number"' not in result["html"]
+    assert 'id="up-pr-inspect"' not in result["html"]
 
 
 def test_channel_wait_spends_one_deadline_on_a_stalled_status_read():
@@ -2343,12 +2355,10 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 $('#up-pr-ack').value='APPLY PR #22';
 await click('#up-pr-apply');
-$('#up-pr-number').value='23';
-await click('#up-pr-inspect');
+await inspectListedPr(23);
 await click('#up-preview-retry');
 const declined=attempts.length;
 acceptRetry=true;
@@ -2611,14 +2621,13 @@ const j=async url=>{
   return restored?{...data,preview:null}:data;
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 const unavailable=$('#up-pr-result').innerHTML.includes('Restore the active preview before applying another PR');
 await click('#up-pr-restore');
 await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const notice=$('#up-pr-inspection-message').innerHTML;
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 return {unavailable,notice,apply:!!$('#up-pr-apply')};
 """, _payload(install={"kind":"git","can_apply":True},worker_reserved=False,
               preview={"number":11,"head":"b"*40,"backup_id":"backup"}))
@@ -2644,15 +2653,14 @@ const j=async url=>{
   return restored?{...data,preview:null}:data;
 };
 """, """
-$('#up-pr-number').value='22';
-const pending=click('#up-pr-inspect');
+const pending=inspectListedPr(22);
 await click('#up-pr-restore');
 await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 finishInspection();
 await pending;
 const result=$('#up-pr-result').innerHTML, notice=$('#up-pr-inspection-message').innerHTML;
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 return {result,notice,inspections,apply:!!$('#up-pr-apply')};
 """, _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
               preview={"number": 11, "head": "b"*40, "backup_id": "backup"}))
@@ -2660,7 +2668,7 @@ return {result,notice,inspections,apply:!!$('#up-pr-apply')};
     assert result["inspections"] == 2 and result["apply"]
 
 
-def test_changing_pr_number_allows_inspection_before_the_old_reply():
+def test_selecting_another_pr_allows_inspection_before_the_old_reply():
     """The old request cannot render or release the replacement request's button."""
     result = _update_actions("""
 const finish={};
@@ -2672,19 +2680,15 @@ const j=async(url,options)=>{
   });
 };
 """, """
-const number=$('#up-pr-number'), button=$('#up-pr-inspect');
-number.value='22';
-const old=click('#up-pr-inspect');
-number.value='23';
-number.oninput();
-const enabled=!button.disabled;
-const current=click('#up-pr-inspect');
+const old=inspectListedPr(22);
+const current=inspectListedPr(23);
+const enabled=!prButton(22).disabled;
 finish[22]();
 await old;
-const held=button.disabled, stale=$('#up-pr-result').innerHTML;
+const held=prButton(23).disabled, stale=$('#up-pr-result').innerHTML;
 finish[23]?.();
 await current;
-return {enabled,held,stale,current:$('#up-pr-result').innerHTML.includes('PR 23'),ready:!button.disabled};
+return {enabled,held,stale,current:$('#up-pr-result').innerHTML.includes('PR 23'),ready:!prButton(23).disabled};
 """, _payload(worker_reserved=False))
     assert result == {"enabled": True, "held": True, "stale": "", "current": True, "ready": True}
 
@@ -2705,8 +2709,7 @@ const j=async(url,options)=>{
     state:'current',channel:'beta',last_success_channel:'beta',last_success_id:'new',last_success_request_id:requestId}};
 };
 """, """
-$('#up-pr-number').value='22';
-const inspecting=click('#up-pr-inspect');
+const inspecting=inspectListedPr(22);
 $('#up-channel').value='beta';
 await click('#up-channel-save');
 rejectInspection(Error('Inspection failed'));
@@ -3053,8 +3056,7 @@ const j=async url=>{
   return {...data,check_status:{...data.check_status,in_progress:checkActive}};
 };
 """, """
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 $('#up-pr-ack').value='APPLY PR #22';
 await click('#up-pr-apply');
 const before=!!$('#up-preview-retry'),refresh=!!$('#up-status-retry');
@@ -3141,10 +3143,9 @@ const j=async url=>url==='/api/v1/update/pr'
   ?{number:22,title:'Preview',head:'a'.repeat(40),base:'b'.repeat(40),checks_passed:true}:data;
 """, """
 const before=!!$('#up-pr-ack');
-$('#up-pr-number').value='22';
-await click('#up-pr-inspect');
+await inspectListedPr(22);
 const inspected=!!$('#up-pr-ack');
-$('#up-pr-number').oninput();
+await inspectListedPr(22);
 return {before,inspected,after:!!$('#up-pr-ack')};
 """, _payload(install={"kind": "git", "can_apply": True}))
     assert result == {"before": False, "inspected": True, "after": False}
@@ -3207,8 +3208,7 @@ const j=async url=>{
 };
 """, """
 if(!data.preview){
-  $('#up-pr-number').value='22';
-  await click('#up-pr-inspect');
+  await inspectListedPr(22);
   $('#up-pr-ack').value='APPLY PR #22';
 }
 const action=data.preview?'#up-pr-restore':'#up-pr-apply';
@@ -3457,8 +3457,7 @@ await click('#up-releases');
 const releaseOnly=$('#up-release-message').innerHTML.includes(failure)&&!$('#up-lxc-status').innerHTML;
 await click('#up-pr-list');
 const prOnly=$('#up-pr-catalogue-message').innerHTML.includes(failure)&&!$('#up-release-message').innerHTML;
-$('#up-pr-number').value='77';
-await click('#up-pr-inspect');
+await inspectListedPr(77);
 return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').innerHTML.includes(failure)
   &&!$('#up-pr-catalogue-message').innerHTML};
 """, _payload(lxc_channel_switch=True))
@@ -3624,7 +3623,7 @@ $('#up-channel').value='stable';
 await click('#up-channel-save');
 await click('#up-releases');
 return {requests, saveHidden:root.innerHTML.includes('id="up-channel-save" hidden disabled'),
-  previewPresent:root.innerHTML.includes('id="up-pr-inspect"'),
+  previewPresent:root.innerHTML.includes('id="up-pr-list"'),
   pluginsPresent:root.innerHTML.includes('id="up-plugin-panel"'),
   version:$('#up-release-list').innerHTML, message:$('#up-advanced-message').innerHTML};
 """, _payload(
@@ -4210,15 +4209,12 @@ const j=async(url,options)=>{
   return {number,title:'Review '+number,author:'Example',checks_passed:true};
 };
 """, """
-const number=$('#up-pr-number'), result=$('#up-pr-result'), message=$('#up-pr-inspection-message');
-number.value='22';
-await click('#up-pr-inspect');
+const result=$('#up-pr-result'), message=$('#up-pr-inspection-message');
+await inspectListedPr(22);
 const first=result.innerHTML;
-number.value='23';
-await click('#up-pr-inspect');
+await inspectListedPr(23);
 const missing={details:result.innerHTML,notice:message.innerHTML};
-number.value='24';
-await click('#up-pr-inspect');
+await inspectListedPr(24);
 return {first,missing,details:result.innerHTML,notice:message.innerHTML};
 """, _payload())
     assert "Review 22" in result["first"]
@@ -4232,10 +4228,9 @@ def test_closed_pr_displays_plain_feedback_without_a_result_card():
     got = _update_actions("""
 const j=async url=>url==='/api/v1/update/pr'?{error:'PR #377 is closed.'}:data;
 """, """
-$('#up-pr-number').value='377';
-await click('#up-pr-inspect');
+await inspectListedPr(377);
 return {message:$('#up-pr-inspection-message').innerHTML,
-  result:$('#up-pr-result').innerHTML, enabled:!$('#up-pr-inspect').disabled};
+  result:$('#up-pr-result').innerHTML, enabled:!prButton(377).disabled};
 """, _payload())
     assert "PR #377 is closed. Choose another PR." in got["message"]
     assert "update-check-icon" not in got["message"]
@@ -4305,8 +4300,7 @@ const j=async url=>{
 };
 """, """
 const loading=click('#up-releases');
-$('#up-pr-number').value='77';
-await click('#up-pr-inspect');
+await inspectListedPr(77);
 release({error:failure});
 await loading;
 return {inspect:$('#up-pr-inspection-message').innerHTML,release:$('#up-release-message').innerHTML};
@@ -4346,7 +4340,7 @@ let finish;
 const pending=new Promise(resolve=>{finish=resolve;});
 const j=async url=>url.endsWith('/pr-preview/check')?pending:data;
 """, """
-const previous=$('#up-check'), other=$('#up-pr-inspect');
+const previous=$('#up-check'), other=$('#up-pr-list');
 document.activeElement=previous;
 const checking=click('#up-check');
 const wasDisabled=previous.disabled;

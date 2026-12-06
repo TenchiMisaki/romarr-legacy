@@ -804,10 +804,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-advanced-controls input{width:8rem;max-width:100%}
 .update-pr-lookup{display:grid;gap:6px;margin-block:12px 8px}
 .update-pr-lookup .update-advanced-controls{margin:0}
-.update-pr-search{margin-top:8px}
-.update-pr-inspection-controls{display:grid;grid-template-columns:minmax(0,8rem) auto;justify-content:start;align-items:center;gap:8px}
-#up-pr-number{width:100%;min-width:0;padding:8px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)}
-#up-pr-number::placeholder{color:var(--dim);opacity:1}
 #up-pr-inspection-message{min-width:0;padding-block:6px;overflow-wrap:anywhere}
 #up-pr-inspection-message p{margin:0}
 .update-advanced-result{overflow-wrap:anywhere}
@@ -10809,10 +10805,8 @@ RENDER.update=async()=>{
     +'<div id="up-pr-pages" class="update-release-pages" role="group" aria-label="Pull request pages" hidden>'
     +'<button type="button" class="btn ghost" id="up-pr-newer" aria-label="Previous pull requests">‹ Previous</button>'
     +'<span id="up-pr-range" role="status"></span><button type="button" class="btn ghost" id="up-pr-older" aria-label="Next pull requests">Next ›</button></div>'
-    +'<div id="up-pr-search" class="update-pr-search"><div class="update-pr-inspection-controls">'
-    +'<input id="up-pr-number" type="number" min="1" max="999999" placeholder="PR number" aria-label="PR number"><button type="button" class="btn ghost" id="up-pr-inspect">Search</button></div>'
     +'<div class="update-action-status" id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
-    +'<div id="up-pr-home"><div id="up-pr-result" class="update-advanced-result"></div></div></div></div>'
+    +'<div id="up-pr-home"><div id="up-pr-result" class="update-advanced-result"></div></div></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></section>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to Update ROMarr in '+esc(managedContainerName||'Docker')+'</h3>'
@@ -12342,16 +12336,14 @@ RENDER.update=async()=>{
     }
   };
   const prChoices=$('#up-pr-choices'), prBrowser=$('#up-pr-browser'),prHome=$('#up-pr-home');
-  const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
+  const prResult=$('#up-pr-result');
   const prPages=$('#up-pr-pages'),prNewer=$('#up-pr-newer'),prOlder=$('#up-pr-older'),prList=$('#up-pr-list');
   let inspection=0, pendingInspection=null, prRows=view.prRows||[], prOffset=view.prOffset||0, expandedPr=null;
-  prNumber.value=view.prNumber||'';
   const inspectionSay=(message,bad,action)=>say(message,bad,'#up-pr-inspection-message','',false,action);
   const clearInspection=()=>{
     view.inspectedPr=null;
     inspection++;
     pendingInspection=null;
-    inspectButton.disabled=false;
     prResult.replaceChildren();
     prHome.append?.(prResult);
     if(expandedPr){
@@ -12425,15 +12417,11 @@ RENDER.update=async()=>{
       }
     }
   };
-  prNumber.oninput=()=>{
-    view.prNumber=prNumber.value;
-    clearInspection();
-  };
   prChoices.onclick=e=>{
     const option=e.target.closest?.('button[data-pr-number]');
     if(!option||!prChoices.contains(option))return;
     if(expandedPr===option){clearInspection();return;}
-    void inspectPr(Number(option.dataset.prNumber),option);
+    return inspectPr(Number(option.dataset.prNumber),option);
   };
   const previewPost=(path,payload,request)=>{
     const headers={'Content-Type':'application/json'};
@@ -12502,20 +12490,19 @@ RENDER.update=async()=>{
     clearInspection();
     const inspected=inspection;
     if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}
-    const details=button.dataset?.prNumber?$('#'+button.getAttribute('aria-controls')):null;
-    if(details){
-      expandedPr=button;
-      button.setAttribute('aria-expanded','true');
-      details.hidden=false;
-      details.querySelector('.update-plugin-details-box').append(prResult);
-    }
+    const details=$('#'+button.getAttribute('aria-controls'));
+    if(!details)return;
+    expandedPr=button;
+    button.setAttribute('aria-expanded','true');
+    details.hidden=false;
+    details.querySelector('.update-plugin-details-box').append(prResult);
     button.disabled=true;
     pendingInspection=inspected;
     try{
       const pr=await previewPost('',{number});
       if(!currentUpdate()||inspected!==inspection)return;
       if(pr.error)throw Error(pr.error);
-      view.inspectedPr={number,fromList:!!details};
+      view.inspectedPr={number};
       const checks=pr.checks||[];
       const checkLabel=pr.checks_passed?'All checks passed':pr.checks_state==='running'?'Checks are still running'
         :pr.checks_state==='failed'?'Some checks failed':'Couldn’t verify all checks';
@@ -12548,14 +12535,7 @@ RENDER.update=async()=>{
       if(pendingInspection===inspected){
         pendingInspection=null;
         if(currentUpdate())button.disabled=false;
-      }else if(details&&currentUpdate()&&expandedPr!==button)button.disabled=false;
-    }
-  };
-  inspectButton.onclick=e=>inspectPr(Number(prNumber.value),e.target);
-  prNumber.onkeydown=e=>{
-    if(e.key==='Enter'&&!e.isComposing){
-      e.preventDefault();
-      inspectButton.click();
+      }else if(currentUpdate()&&expandedPr!==button)button.disabled=false;
     }
   };
   let shownPreview;
@@ -12588,7 +12568,7 @@ RENDER.update=async()=>{
   const savedPr=view.inspectedPr;
   const restoreInspection=()=>{
     if(!savedPr||!prBrowseOpen||inspection!==0)return;
-    const button=savedPr.fromList?prChoices.querySelector?.('button[data-pr-number="'+savedPr.number+'"]'):inspectButton;
+    const button=prChoices.querySelector?.('button[data-pr-number="'+savedPr.number+'"]');
     if(button)void inspectPr(savedPr.number,button);
   };
   if(!advanced?.hidden)restoreInspection();
