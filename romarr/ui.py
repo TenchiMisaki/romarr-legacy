@@ -759,6 +759,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-newer{color:var(--warn)}
 .update-install time{display:inline-block}
 .card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
+@media(max-width:370px){#page p.help.update-install{font-size:11px}}
 #page:has(>.update-overview){max-width:1200px}
 .update-installation-card{container-type:inline-size}
 @media(min-width:821px){.update-installation-card{padding-bottom:10px}}
