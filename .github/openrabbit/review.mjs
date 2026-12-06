@@ -288,7 +288,7 @@ export async function run({ mode, env, fetch, review }) {
     await review({
       owner: 'TenchiMisaki', repo: 'romarr', pullNumber: Number(number),
       githubToken: env.GITHUB_TOKEN, llmApiKey: 'loopback',
-      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: 'openrouter/free',
+      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: 'google/gemini-2.5-flash-lite',
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });
   } catch {

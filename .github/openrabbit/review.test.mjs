@@ -99,9 +99,9 @@ function fixture() {
       head: { sha: state.latest, repo: fork }, base: { ref: 'main', repo: fork },
     });
   }
-  async function review({ llmApiUrl }) {
+  async function review({ llmApiUrl, llmModel }) {
     const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
-      method: 'POST', body: '{"model":"openrouter/free","messages":[]}', signal: AbortSignal.timeout(1500),
+      method: 'POST', body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
     });
     state.relayStatus = response.status;
     if (!response.ok) throw new Error('Review provider returned an error.');
@@ -266,7 +266,7 @@ test('one stalled HTTP 200 body retries the same request and posts only one revi
     attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
   assert.match(await invoke(), /OpenRabbit reviewed/);
   assert.equal(state.providerCalls, 2);
-  assert.deepEqual(state.payloads, Array(2).fill('{"model":"openrouter/free","messages":[]}'));
+  assert.deepEqual(state.payloads, Array(2).fill('{"model":"google/gemini-2.5-flash-lite","messages":[]}'));
   assert.equal(state.published.length, 1);
   assert.equal(state.hold, null);
 });
