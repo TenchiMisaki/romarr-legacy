@@ -10371,6 +10371,30 @@ class ROMarr:
             self.store.save()
         return result
 
+    @staticmethod
+    def _preview_build_identity(build: dict) -> dict:
+        """Identify the exact installed pull request build."""
+        return {key: build.get(key) for key in (
+            "type", "source_repository", "source_ref", "source_revision")}
+
+    def record_preview_check(self, build: dict, result: dict) -> dict:
+        """Save the successful preview comparison and its completion time together."""
+        key = "_preview_check"
+        with self._lock:
+            check = {**result, "checked_at": datetime.now(timezone.utc).isoformat()}
+            settings = self.store.settings
+            previous = settings.get(key)
+            settings[key] = {"build": self._preview_build_identity(build), "result": check}
+            try:
+                self.store.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    settings.pop(key, None)
+                else:
+                    settings[key] = previous
+                raise
+        return check
+
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
         from . import lxc_update, selfupdate, update_safety
@@ -10381,7 +10405,8 @@ class ROMarr:
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
         scheduled = bool(self.store.settings.get("update_check", True))
-        development = get_build_info(VERSION).get("type") == "development"
+        build = get_build_info(VERSION)
+        development = build.get("type") == "development"
         effective = (configured and scheduled and worker_available
                      and check["channel"] == "stable"
                      and _comparable_version(VERSION) and not development)
@@ -10409,6 +10434,9 @@ class ROMarr:
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
+            receipt = self.store.settings.get("_preview_check")
+            preview_check = (receipt.get("result") if isinstance(receipt, dict)
+                             and receipt.get("build") == self._preview_build_identity(build) else None)
         lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
         return {
             "running_version": VERSION,
@@ -10421,7 +10449,8 @@ class ROMarr:
             "lxc_update_result": lxc_result,
             "lxc_update_attempt": lxc_attempt,
             "channels": list(release_controls.CHANNELS),
-            "build": get_build_info(VERSION),
+            "build": build,
+            "preview_check": preview_check,
             "latest_version": check["latest_version"],
             "update_available": check["update_available"],
             "check_status": {key: value for key, value in check.items()
@@ -12749,6 +12778,10 @@ def make_handler(service: ROMarr):
                         (result.get("latest_at") if revision == latest else None) or
                         release_controls.preview_commit_time(repository, revision, deadline=deadline)
                     )
+                    try:
+                        result = service.record_preview_check(build, result)
+                    except OSError:
+                        return self._json(503, {"error": "Couldn’t save the preview check."})
                 return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())

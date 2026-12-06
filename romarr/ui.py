@@ -757,6 +757,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
+.card p.update-preview-checked{padding-inline-start:13px}
 .update-preview-checked time{display:inline-block}
 .update-comparison .update-release-date{display:inline-block;max-width:100%;color:var(--fg-2)}
 @media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
@@ -10376,7 +10377,7 @@ RENDER.update=async()=>{
   let topCheckPending=false, manualResultCurrent=false, topCheckRun=null;
   let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null, refreshLxcCatalogue=null;
   let lxcOfferGeneration=0;
-  let latestPreview=null, previewInstalledAt=null, lxcInstallSnapshot=null;
+  let lxcInstallSnapshot=null;
   let manualCheckPending=false, lxcCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
@@ -10444,16 +10445,6 @@ RENDER.update=async()=>{
   const publicationDate=value=>publicationBuildDate(value).label;
   const releaseVersionDetail=(version,date)=>esc(version)
     +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
-  const previewIdentity=build=>JSON.stringify([build.source_repository,build.source_ref,build.source_revision]);
-  const previewCheckStorageKey='romarr-preview-last-check';
-  const readPreviewCheck=()=>{
-    try{return JSON.parse(sessionStorage.getItem(previewCheckStorageKey)||'null');}
-    catch{return null;}
-  };
-  const savePreviewCheck=record=>{
-    view.previewCheck=record;
-    try{sessionStorage.setItem(previewCheckStorageKey,JSON.stringify(record));}catch{}
-  };
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
@@ -10651,17 +10642,16 @@ RENDER.update=async()=>{
     const committedDate=publicationBuildDate(known?build.source_committed_at:'');
     const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
     const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
-    const checkedPreviewStamp=previewInstalledAt?.revision===build.source_revision?previewInstalledAt?.stamp:'';
-    const installedPreviewStamp=checkedPreviewStamp||build.source_committed_at||'';
-    const installedPreviewDate=buildDate(installedPreviewStamp.slice(0,10),installedPreviewStamp);
-    const previewTarget=previewBuild&&latestPreview?.installed===build.source_revision?latestPreview:null;
-    const newerPreview=previewTarget&&previewTarget.revision!==build.source_revision;
-    const previewCheck=previewBuild?(view.previewCheck??readPreviewCheck()):null;
-    const previewChecked=previewCheck?.identity===previewIdentity(build)
-      ?timeLabel(previewCheck.at):'';
-    const previewDates=previewTarget&&previewTarget.revision===build.source_revision
-      ?[esc(installedPreviewDate.label),esc(previewTarget.date.label)]
-      :pairedBuildDates(installedPreviewDate,previewTarget?.date,build.source_revision,previewTarget?.revision);
+    const previewCheck=previewBuild?data.preview_check:null;
+    const installedPreviewDate=publicationBuildDate(previewCheck?.installed_at||build.source_committed_at);
+    const newerPreview=previewCheck?.state==='available'&&validSha(previewCheck.latest_revision)
+      &&previewCheck.latest_revision!==build.source_revision;
+    const previewTargetDate=newerPreview?buildDate(previewCheck.latest_date,previewCheck.latest_at)
+      :previewCheck?.state==='current'?installedPreviewDate:null;
+    const previewChecked=timeLabel(previewCheck?.checked_at);
+    const previewDates=newerPreview
+      ?pairedBuildDates(installedPreviewDate,previewTargetDate,build.source_revision,previewCheck.latest_revision)
+      :[esc(installedPreviewDate.label),esc(previewTargetDate?.label||'—')];
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
     const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
     const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
@@ -11438,14 +11428,8 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
-        previewInstalledAt={revision:build.source_revision,stamp:result.installed_at};
-        latestPreview=result.state==='current'
-          ?{installed:build.source_revision,revision:build.source_revision,
-            date:publicationBuildDate(result.installed_at||build.source_committed_at)}
-          :result.state==='available'&&validSha(result.latest_revision)
-            ?{installed:build.source_revision,revision:result.latest_revision,
-              date:buildDate(result.latest_date,result.latest_at)}:null;
-        if(latestPreview)savePreviewCheck({identity:previewIdentity(build),at:new Date(Date.now()).toISOString()});
+        if(result.state==='current'||(result.state==='available'&&validSha(result.latest_revision)))
+          d={...d,preview_check:result};
         const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
       }catch(error){

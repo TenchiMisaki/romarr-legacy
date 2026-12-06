@@ -4057,14 +4057,17 @@ return {calls,heading:$('#up-update-heading').innerHTML,
 def test_preview_last_checked_tracks_success_for_the_installed_build(english_update_dates):
     result = _update_actions("""
 let now=Date.parse('2026-12-06T16:01:00Z'),count=0;
-const saved=new Map();
-const sessionStorage={getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)};
 Date.now=()=>now;
+let saved=null;
 const j=async url=>{
-  if(url==='/api/v1/update')return data;
-  if(++count===1)return {state:'current',installed_at:'2026-12-05T15:00:00Z'};
-  if(count===2)return {state:'available',latest_revision:'b'.repeat(40),latest_at:'2026-12-06T15:00:00Z'};
-  throw Error('Check failed');
+  if(url==='/api/v1/update')return {...data,preview_check:saved};
+  count++;
+  if(count>2)throw Error('Check failed');
+  const checked_at=new Date(Date.now()).toISOString();
+  saved=count===1?{state:'current',installed_at:'2026-12-05T15:00:00Z',checked_at}
+    :{state:'available',installed_at:'2026-12-05T15:00:00Z',latest_revision:'b'.repeat(40),
+      latest_date:'2026-12-06',latest_at:'2026-12-06T15:00:00Z',checked_at};
+  return saved;
 };
 """, """
 const comparison=()=>$('#up-version-comparison').innerHTML;
@@ -4081,10 +4084,11 @@ await click('#up-check');
 const failed=installed();
 delete RENDER.update.view;
 await RENDER.update();
-const reopened=installed();
+const reopened=installed(), available= comparison().includes('class="update-newer"');
+saved=null;
 data.build.source_revision='c'.repeat(40);
 await RENDER.update();
-return {before,current,newer,failed,reopened,browseOnly,nextBuild:installed(),comparison:comparison()};
+return {before,current,newer,failed,reopened,browseOnly,available,nextBuild:installed(),comparison:comparison()};
 """, _payload(
         build={"type": "development", "source_ref": "refs/pull/42/head",
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
@@ -4092,6 +4096,7 @@ return {before,current,newer,failed,reopened,browseOnly,nextBuild:installed(),co
     assert "Last checked · —" in result["before"]
     assert result["browseOnly"]
     assert '</div></div><p class="help update-install update-preview-checked">Last checked · ' in result["comparison"]
+    assert result["available"]
     assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
     assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
     assert result["failed"] == result["reopened"] == result["newer"]

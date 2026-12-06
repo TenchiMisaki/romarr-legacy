@@ -4,6 +4,7 @@ from http.server import ThreadingHTTPServer
 from itertools import product
 from types import SimpleNamespace
 import threading
+import json
 import requests
 import pytest
 from romarr.app import ROMarr, make_handler
@@ -40,7 +41,7 @@ def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkey
     ("merge", "open", "b" * 40, "available"),
     ("merge", "open", None, "unavailable"),
 ])
-def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, ref_kind, pull_state, revision, expected):
+def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, tmp_path, ref_kind, pull_state, revision, expected):
     """Compare preview provenance without invoking the official release check."""
     monkeypatch.setattr(app_module, "get_build_info", lambda _: {
         "type": "development", "source_ref": f"refs/pull/42/{ref_kind}",
@@ -70,6 +71,25 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
         assert response.json()["latest_date"] == "2026-12-04"
     else:
         assert "latest_revision" not in response.json()
+
+    headers = {"X-Api-Key": "test-update-owner"}
+    status_url = endpoint + "/api/v1/update"
+    if expected == "unavailable":
+        assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
+        return
+    saved = response.json()
+    assert saved["checked_at"]
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == saved
+    disk = json.loads((tmp_path / "state.json").read_text())
+    assert disk["settings"]["_preview_check"]["result"] == saved
+
+    monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("closed", None))
+    assert requests.get(status_url + "/pr-preview/check", headers=headers, timeout=5).json()["state"] == "unavailable"
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == saved
+
+    other_build = {**app_module.get_build_info(""), "source_revision": "c" * 40}
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: other_build)
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
 
 
 @pytest.mark.parametrize("channel,tag,expected", [
