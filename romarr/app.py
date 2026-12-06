@@ -10458,6 +10458,8 @@ class ROMarr:
             "install": {"kind": env.kind, "detail": env.detail,
                         "branch": env.branch, "commit": env.commit,
                         "repo": env.repo, "can_apply": env.can_apply,
+                        "windows_version": selfupdate.windows_version_label(),
+                        "android_version": selfupdate.android_version_label(),
                         "worker_tools_available": worker_available},
             "settings": {
                 "update_check": scheduled,

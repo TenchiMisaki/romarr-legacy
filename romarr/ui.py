@@ -739,6 +739,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-check-icon[data-state="current"]{color:var(--ok)}
 .update-check-icon[data-state="available"]{color:var(--info)}
 .update-check-icon[data-state="warning"]{color:var(--warn)}
+#up-plugin-msg .update-check-icon[data-state="info"]{color:var(--warn)}
 .update-check-icon[data-state="checking"]{
   box-sizing:border-box;border:2px solid var(--warn);border-right-color:transparent;border-radius:50%;
   animation:update-check-spin .8s linear infinite
@@ -10399,12 +10400,17 @@ RENDER.update=async()=>{
     &&data.check_status?.in_progress!==true;
   const inst=d.install||{};
   const installMarker=$('#page').dataset?.romarrUpdateMethod;
-  const managedContainer=inst.kind==='docker'&&['homeassistant','truenas'].includes(installMarker)?installMarker:'';
-  const managedContainerName={homeassistant:'Home Assistant',truenas:'TrueNAS SCALE'}[managedContainer];
-  const managedContainerGuide={
-    homeassistant:'Update ROMarr from Settings → Apps → ROMarr.',
-    truenas:'Update ROMarr from Apps → Installed → ROMarr.',
-  }[managedContainer];
+  const installDocs='https://github.com/BlizzHacker/romarr/blob/main/docs/';
+  const packageGuides={
+    homeassistant:['docker','Home Assistant','In Home Assistant, go to Settings → Apps → ROMarr and select Update when available.','INSTALL.md#home-assistant'],
+    truenas:['docker','TrueNAS SCALE','In TrueNAS, go to Apps → Installed → ROMarr and select Update when available. For a custom app pinned to an image tag, edit the tag in the app configuration.','NAS.md#truenas-scale'],
+    'synology-spk':['none','Synology DSM','Update ROMarr in Package Center. For a manually installed package, use Manual Install with the newer .spk.','NAS.md#synology-dsm-72'],
+    'qnap-qpkg':['docker','QNAP','Update ROMarr in App Center. For a manually installed package, install the newer .qpkg there.','NAS.md#qnap-qts-and-quts-hero'],
+    'asustor-apk':['docker','ASUSTOR ADM','Update ROMarr in App Central. For a manually installed package, install the newer .apk there.','NAS.md#asustor-adm'],
+  };
+  const packageGuide=Object.hasOwn(packageGuides,installMarker)&&packageGuides[installMarker][0]===inst.kind
+    ?packageGuides[installMarker]:null;
+  const guideLink=href=>'<a href="'+href+'" target="_blank" rel="noopener noreferrer">Official upgrade guide</a>';
   const channelManaged=()=>d.settings?.update_channel_managed===true;
   const isPullRequestBuild=build=>hasUpdateBuildIdentity(build)&&build.type==='development'
     &&build.source_ref.startsWith('refs/pull/');
@@ -10456,7 +10462,7 @@ RENDER.update=async()=>{
   const boolLabel=value=>value===true?'ON':value===false?'OFF':'Unknown';
   const cell=(status,detail,links='')=>'<td>'+status+'</td><td>'+esc(detail)+links+'</td></tr>';
   const releasesLink='<a href="https://github.com/BlizzHacker/romarr/releases" target="_blank" rel="noopener noreferrer">ROMarr Releases</a>';
-  const upgradeGuide='<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#upgrading" target="_blank" rel="noopener noreferrer">Official upgrade guide</a>';
+  const upgradeGuide=guideLink(installDocs+'INSTALL.md#upgrading');
   const packageDetails={
     windows:['Get the latest Windows package from',' '+releasesLink+'.'],
     android:['Use the',' <a href="https://play.google.com/apps/internaltest/4700888732790045566" target="_blank" rel="noopener noreferrer">closed Google Play beta</a> or get the APK from '+releasesLink+'.']
@@ -10659,12 +10665,14 @@ RENDER.update=async()=>{
     if(nightly&&state==='current'&&latest==='—'&&installed!=='—')latestDetail=installedDetail;
     const marker=$('#page').dataset?.romarrUpdateMethod;
     const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
-    const method=managedContainer||install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
-    const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
-      android:'Android',lxc:'Proxmox LXC',homeassistant:'Home Assistant',truenas:'TrueNAS SCALE'}[method]||'Unknown installation';
+    const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
+    const kind=packageGuide?.[1]||{git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
+      android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
+    const installLabel={windows:install.windows_version,android:install.android_version}[method]||kind;
     const releaseTag=hasUpdateBuildIdentity(build)&&build.type==='release'
       ?/^refs\/tags\/v?\d+\.\d+\.\d+(?:-(alpha|beta|rc)(?:\.\d+)?)?$/.exec(build.source_ref):null;
     const releaseChannel=releaseTag?(releaseTag[1]||'stable'):'';
+    const updateBuildType=releaseChannel==='stable'?'Stable':buildType;
     const installedChannel=previewBuild?'Development'
       :releaseChannel?updateChannelName(releaseChannel)
       :buildType==='Nightly'?'Nightly'
@@ -10675,11 +10683,11 @@ RENDER.update=async()=>{
     const canApply=canInstall(install);
     const detected={...install,can_apply:canApply,method:method==='none'?'':method};
     const activePreview=previewBuild||!!data.preview;
-    const auto=automatic({...settings,update_channel:channel},detected,activePreview);
-    const autoDetail=automaticDetail(auto,settings,detected,activePreview);
+    const auto=packageGuide?'N/A':automatic({...settings,update_channel:channel},detected,activePreview);
+    const autoDetail=packageGuide?'Install updates through '+packageGuide[1]+'.':automaticDetail(auto,settings,detected,activePreview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
-    const methodDetail=managedContainerGuide||packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
+    const methodDetail=packageGuide?.[2]||packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
       ?'Use Check Now for updates or Switch LXC Channel to change channels.':'Run the Proxmox LXC updater.')
       :canApply?'Select Update Now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
@@ -10687,7 +10695,7 @@ RENDER.update=async()=>{
       :install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const showMobileMethod=!(method==='lxc'&&data.lxc_channel_switch)
-      &&(managedContainer||packageDetail||methodLinks||method==='git'||method==='lxc');
+      &&(packageGuide||packageDetail||methodLinks||method==='git'||method==='lxc');
     const mobileMethod=showMobileMethod
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     const offeredTarget=!data.lxc_channel_switch&&!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
@@ -10722,12 +10730,12 @@ RENDER.update=async()=>{
           +comparisonCell(!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')
         :comparisonCell('Installed build',installedDetail)
-          +comparisonCell('Build type',esc(buildType))
+          +comparisonCell('Build type',esc(updateBuildType))
           +comparisonCell(verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
             (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':''))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
-      +'<p class="help update-install">'+esc(kind)
+      +'<p class="help update-install">'+esc(installLabel)
       +(lastChecked?' · Last checked '+lastChecked:'')+'</p>';
     const installationMarkup='<section class="card update-installation-card"><h3>About this Installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
@@ -10811,10 +10819,10 @@ RENDER.update=async()=>{
     +'<div class="update-action-status" id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
     +'<div id="up-pr-home"><div id="up-pr-result" class="update-advanced-result"></div></div></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></section>'
-    +((inst.method||inst.kind)==='docker'
-      ?'<section class="card update-container-guide"><h3>How to Update ROMarr in '+esc(managedContainerName||'Docker')+'</h3>'
-       +'<p class="help">'+esc(managedContainerGuide||'This page only checks for updates. Back up ROMarr’s settings, then install the update using the same tool used to set up the container.')+'</p>'
-       +upgradeGuide
+    +(packageGuide||(inst.method||inst.kind)==='docker'
+      ?'<section class="card update-container-guide"><h3>How to Update ROMarr in '+esc(packageGuide?.[1]||'Docker')+'</h3>'
+       +'<p class="help">'+esc(packageGuide?.[2]||'Back up ROMarr’s settings and update the container using the tool you used to install it. If your setup pins an image tag, change the tag before redeploying.')+'</p>'
+       +(packageGuide?guideLink(installDocs+packageGuide[3]):upgradeGuide)
        +'</section>'
       :'')
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
@@ -13436,7 +13444,7 @@ def page() -> str:
         update_method = ' data-romarr-update-method="windows"'
     else:
         method = os.environ.get("ROMARR_INSTALL_METHOD")
-        if method in ("lxc", "homeassistant", "truenas"):
+        if method in ("lxc", "homeassistant", "truenas", "synology-spk", "qnap-qpkg", "asustor-apk"):
             update_method = f' data-romarr-update-method="{method}"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">

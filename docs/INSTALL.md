@@ -290,10 +290,10 @@ with `root_squash`, that is the thing to know.
 
 ## Home Assistant
 
-Update the ROMarr app through Home Assistant's app manager.
+In Home Assistant, go to **Settings → Apps → ROMarr** and select **Update** when available.
 
 
-*Settings → Add-ons → Add-on Store → ⋮ → Repositories*, add
+*Settings → Apps → Install app → ⋮ → Repositories*, add
 `https://github.com/BlizzHacker/romarr`, install **ROMarr**.
 
 It runs the same image Docker users run — ROMarr reads Home Assistant's
@@ -311,9 +311,9 @@ them.
 
 ## TrueNAS SCALE Apps
 
-When deploying the ROMarr image through TrueNAS Apps, set
-`ROMARR_INSTALL_METHOD=truenas` in the app's environment to show TrueNAS update
-guidance in ROMarr. Check for an update in **Apps → Installed → ROMarr**.
+The ROMarr TrueNAS templates set `ROMARR_INSTALL_METHOD=truenas` to show
+TrueNAS update guidance. Set it in the app's environment when creating your own
+configuration. Check for an update in **Apps → Installed → ROMarr**.
 For a custom app pinned to an image tag, update the image setting in its TrueNAS
 configuration. Deployments that only mount TrueNAS storage use the update
 instructions for their own installation method.

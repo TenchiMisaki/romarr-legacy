@@ -370,7 +370,7 @@ def test_metadata_cooldown_defers_scheduled_update_and_keeps_saved_status_durabl
     result = svc.check_update(manual=True)
     assert result["reason"] == "rate_limited"
     assert result["retry_after"] == 45
-    assert result["message"] == "GitHub rate limit reached. Try again in 45 seconds."
+    assert result["message"] == "GitHub rate limit · Retry in 45 sec"
     assert svc.store.settings["_update_error"] == "GitHub rate limit reached."
     svc.store.settings["_update_error"] = result["message"]
     assert svc.update_status()["check_status"]["last_error"] == "GitHub rate limit reached."

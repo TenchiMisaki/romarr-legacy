@@ -38,7 +38,7 @@ globalThis.crypto ??= require('node:crypto').webcrypto;
 const data=JSON.parse(process.argv[2]);
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const root={innerHTML:''}, controls={};
+const root={innerHTML:'',dataset:{romarrUpdateMethod:data.install_marker}}, controls={};
 const RENDER={};
 const j=async()=>data;
 let updateResponseStatus=200;
@@ -150,6 +150,35 @@ def _payload(**overrides) -> dict:
     }
     result.update(overrides)
     return result
+
+
+
+@pytest.mark.parametrize("marker,kind,title,target,instructions", [
+    ("homeassistant", "docker", "Home Assistant", "INSTALL.md#home-assistant", "Settings → Apps → ROMarr"),
+    ("truenas", "docker", "TrueNAS SCALE", "NAS.md#truenas-scale", "custom app pinned to an image tag"),
+    ("synology-spk", "none", "Synology DSM", "NAS.md#synology-dsm-72", "Manual Install with the newer .spk"),
+    ("qnap-qpkg", "docker", "QNAP", "NAS.md#qnap-qts-and-quts-hero", "install the newer .qpkg"),
+    ("asustor-apk", "docker", "ASUSTOR ADM", "NAS.md#asustor-adm", "install the newer .apk"),
+])
+def test_managed_installer_has_its_own_upgrade_guidance(monkeypatch, marker, kind, title, target, instructions):
+    """Installer markers select the appropriate manual upgrade path."""
+    monkeypatch.setenv("ROMARR_INSTALL_METHOD", marker)
+    assert f'data-romarr-update-method="{marker}"' in ui.page()
+    result = _update(_payload(install_marker=marker, install={"kind": kind, "can_apply": False}))
+    html = result["html"]
+    assert f"How to Update ROMarr in {title}" in html
+    assert instructions in html
+    assert f'/docs/{target}"' in html
+    assert 'id="up-apply"' not in html and 'id="up-lxc-check"' not in html
+    assert result["check_bound"] is True
+
+
+def test_managed_installer_marker_cannot_override_another_backend():
+    """A copied NAS marker must not mask the actual Docker installation."""
+    html = _update(_payload(install_marker="synology-spk"))["html"]
+    assert "How to Update ROMarr in Docker" in html
+    assert "change the tag before redeploying" in html
+    assert "How to Update ROMarr in Synology DSM" not in html
 
 
 @pytest.mark.parametrize("state,label", [
