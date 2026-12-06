@@ -10417,13 +10417,18 @@ RENDER.update=async()=>{
   const localDay=new Intl.DateTimeFormat(undefined,numericDate);
   const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
   const localClock=new Intl.DateTimeFormat(undefined,{timeStyle:'short'});
-  const localDateTime=date=>localDay.format(date)+' · '+localClock.format(date);
+  const useUsDateSeparators=localDay.resolvedOptions().locale==='en-US';
+  const formatDay=(date,formatter=localDay)=>{
+    const formatted=formatter.format(date);
+    return useUsDateSeparators?formatted.replaceAll('/','-'):formatted;
+  };
+  const localDateTime=date=>formatDay(date)+' · '+localClock.format(date);
   const buildDate=(value,stamp)=>{
     if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
     const date=_parseUtc(value+'T00:00:00Z');
     if(!date||date.toISOString().slice(0,10)!==value)return {label:'—',instant:null};
     const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
-    return {label:instant?localDay.format(instant):calendarDay.format(date),instant};
+    return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
   };
   const pairedBuildDates=(installed,latest,installedRevision,latestRevision)=>{
     const initial=[esc(installed.label),esc(latest?.label||'—')];
@@ -10439,11 +10444,8 @@ RENDER.update=async()=>{
   };
   const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
   const publicationDate=value=>publicationBuildDate(value).label;
-  const releaseVersionDetail=(version,date)=>{
-    const releaseDate=localDay.resolvedOptions().locale==='en-US'?date.replaceAll('/','-'):date;
-    return esc(version)+(releaseDate&&releaseDate!=='—'
-      ?' <span class="update-release-date">· '+esc(releaseDate)+'</span>':'');
-  };
+  const releaseVersionDetail=(version,date)=>esc(version)
+    +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
@@ -10517,7 +10519,7 @@ RENDER.update=async()=>{
       +'<div><dt>Tracks</dt><dd>'+esc(tracking)+'</dd></div>'
       +(commit?'<div><dt>Installed revision</dt><dd><details><summary><code>'+esc(commit.slice(0,8))
         +'</code></summary><code>'+esc(commit)+'</code></details></dd></div>':'')
-      +(last?'<div><dt>Last successful check</dt><dd>'+new Date(last*1000).toLocaleString()
+      +(last?'<div><dt>Last successful check</dt><dd>'+esc(localDateTime(new Date(last*1000)))
         +(previous?' · '+esc(previous):'')+'</dd></div>':'')+'</dl>';
   };
   const pluginObservation=plugin=>JSON.stringify([
@@ -11853,8 +11855,11 @@ RENDER.update=async()=>{
         return catalogue.items;
       }).catch(error=>{releaseCatalogue=null;releaseCatalogueExpires=0;throw error;});
   };
-  const enhanceChannelPicker=(channel,id)=>{
-    if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement))return ()=>{};
+  const enhanceChannelPicker=(channel,id,onOpen)=>{
+    if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
+      if(onOpen)channel.addEventListener?.('pointerdown',onOpen);
+      return ()=>{};
+    }
     const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
     const accessibleName=channel.getAttribute('aria-label');
     const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
@@ -11895,6 +11900,7 @@ RENDER.update=async()=>{
       document.addEventListener('pointerdown',dismissOutside);
       window.addEventListener('hashchange',close,{once:true});
       syncPicker();
+      onOpen?.();
     };
     options.onclick=event=>{
       const button=event.target.closest('button[data-channel]');
@@ -12247,7 +12253,7 @@ RENDER.update=async()=>{
     syncAdvancedActions();
   };
   let availableReleaseChannels=null;
-  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release');
+  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release',()=>void loadReleaseChannels());
   const syncReleaseControl=()=>{
     syncReleasePicker();
     const nightly=channelSelect.value==='nightly';
@@ -12264,11 +12270,10 @@ RENDER.update=async()=>{
   if(releaseRows.length)renderReleasePage();
   if(restoreReleaseList&&view.releaseRowsStale)releaseSay(savedReleaseMessage);
   const advanced=$('#up-advanced-card');
-  let releaseChannelsVerified=false, checkingReleaseChannels=false;
-  const loadReleaseChannels=async()=>{
-    if(!currentUpdate()||releaseChannelsVerified||checkingReleaseChannels)return;
+  let checkingReleaseChannels=false;
+  async function loadReleaseChannels(){
+    if(!currentUpdate()||checkingReleaseChannels)return;
     checkingReleaseChannels=true;
-    const action=gitHubAction;
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
@@ -12286,14 +12291,12 @@ RENDER.update=async()=>{
           resetReleaseList();
         }
       }
-      releaseChannelsVerified=true;
       syncReleaseControl();
       syncAdvancedActions();
-    }catch(error){
-      if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true,action);
+    }catch{
+      // A catalogue lookup must not block the picker or raise a browse error.
     }finally{checkingReleaseChannels=false;}
-  };
-  advanced?.addEventListener?.('updateadvancedshown',()=>void loadReleaseChannels());
+  }
   $('#up-advanced-toggle').onclick=()=>{
     if(!currentUpdate()||typeof ROMTHEME==='undefined')return;
     ROMTHEME.setUiMode(ROMTHEME.uiMode()==='advanced'?'simple':'advanced');
@@ -12328,9 +12331,7 @@ RENDER.update=async()=>{
       }else if(!releaseRows.length){
         releaseCatalogue=null;
         releaseCatalogueExpires=0;
-        releaseChannelsVerified=false;
         releaseSay(updateChannelName(channel)+' is no longer available.');
-        void loadReleaseChannels();
       }
     }catch(error){if(isCurrent())releaseSay(error.message,true,action);}
     finally{

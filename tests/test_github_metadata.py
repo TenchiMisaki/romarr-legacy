@@ -34,6 +34,13 @@ def standalone_transport(monkeypatch):
     monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
 
 
+@pytest.mark.parametrize("seconds,text", [(652, "11 min"), (36, "36 sec")])
+def test_rate_limit_message_displays_compact_retry_time(seconds, text):
+    error = github_metadata.GitHubMetadataRateLimited(seconds)
+    assert error.retry_after == seconds
+    assert str(error) == f"GitHub rate limit · Retry in {text}"
+
+
 def test_read_revalidates_etag_across_update_callers(monkeypatch):
     request_headers = []
     outcomes = iter([

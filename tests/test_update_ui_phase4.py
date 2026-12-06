@@ -86,6 +86,7 @@ const $=selector=>{
           delete controls[child];
         }
       },
+      events:{},addEventListener(event,handler){this.events[event]=handler;},
       textContent:'',onclick:null,disabled:/\sdisabled(?:\s|=|$)/.test(tag),value:'',
       replaceChildren(){this.innerHTML='';},
       focus(){if(typeof document!=='undefined')document.activeElement=this;}
@@ -188,8 +189,8 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, e
         assert ('<span>Latest release</span><strong class="update-newer">1.8.2 '
                 '<span class="update-release-date">· 12-3-2026</span></strong>') in html
     else:
-        assert '<span>Installed build date</span><strong>12/1/2026</strong>' in html
-        assert '<span>Latest build date</span><strong class="update-newer">12/3/2026</strong>' in html
+        assert '<span>Installed build date</span><strong>12-1-2026</strong>' in html
+        assert '<span>Latest build date</span><strong class="update-newer">12-3-2026</strong>' in html
 
 
 @pytest.mark.parametrize("locale,expected", [("en-US", "12-6-2026"), ("en-GB", "06/12/2026")])
@@ -655,15 +656,15 @@ def _build_detail_markup(value):
 
 @pytest.mark.parametrize(("latest_date", "running_at", "latest_at", "installed_display", "latest_display"), [
     ("2026-12-03", "2026-12-02T08:15:00+00:00", "2026-12-03T11:42:00+00:00",
-     "12/2/2026", "12/3/2026"),
+     "12-2-2026", "12-3-2026"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T11:42:00+00:00",
-     "12/2/2026 · 8:15 AM", "12/2/2026 · 11:42 AM"),
+     "12-2-2026 · 8:15 AM", "12-2-2026 · 11:42 AM"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T08:15:40+00:00",
-     '12/2/2026 <code class="update-build-revision">aaaaaaaa</code>',
-     '12/2/2026 <code class="update-build-revision">bbbbbbbb</code>'),
+     '12-2-2026 <code class="update-build-revision">aaaaaaaa</code>',
+     '12-2-2026 <code class="update-build-revision">bbbbbbbb</code>'),
     ("2026-12-02", "", "2026-12-02T11:42:00+00:00",
-     '12/2/2026 <code class="update-build-revision">aaaaaaaa</code>',
-     '12/2/2026 <code class="update-build-revision">bbbbbbbb</code>'),
+     '12-2-2026 <code class="update-build-revision">aaaaaaaa</code>',
+     '12-2-2026 <code class="update-build-revision">bbbbbbbb</code>'),
 ])
 def test_nightly_update_page_shows_dates_for_verified_revisions(
         latest_date, running_at, latest_at, installed_display, latest_display, english_update_dates):
@@ -688,8 +689,8 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
 
 
 @pytest.mark.parametrize(("locale", "zone", "installed", "latest", "last_check"), [
-    ("en-US", "America/Los_Angeles", "12/2/2026 · 1:15 AM",
-     "12/2/2026 · 10:42 PM", "12/3/2026 · 5:18 AM"),
+    ("en-US", "America/Los_Angeles", "12-2-2026 · 1:15 AM",
+     "12-2-2026 · 10:42 PM", "12-3-2026 · 5:18 AM"),
     ("de-DE", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 · 14:18"),
 ])
 def test_nightly_comparison_uses_the_browser_calendar_day(locale, zone, installed, latest, last_check):
@@ -715,7 +716,7 @@ def test_nightly_installed_date_comes_from_build_before_checking(english_update_
         check_status={"state": "never_checked", "channel": "nightly"},
         settings={"update_channel": "nightly"},
     ))["html"]
-    assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
+    assert "<span>Installed build date</span><strong>12-2-2026</strong>" in html
     assert "<span>Latest build date</span><strong>—</strong>" in html
 
 
@@ -760,8 +761,8 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     ))["html"]
     assert 'id="update-heading">Updates</h2>' in html
     assert 'id="up-apply"' not in html
-    assert "<span>Latest build date</span><strong>12/2/2026</strong>" in html
-    assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
+    assert "<span>Latest build date</span><strong>12-2-2026</strong>" in html
+    assert "<span>Installed build date</span><strong>12-2-2026</strong>" in html
     assert f'<span>Source revision</span><strong><code title="{revision}">aaaaaaaa</code>' in html
 
 
@@ -3594,9 +3595,9 @@ return {html:$('#up-settings-card').innerHTML};
 
 
 @pytest.mark.parametrize("channel,tag,date,detail", [
-    ("stable", "v1.21.3", "2026-12-03", "Version 1.21.3 · 12/3/2026"),
+    ("stable", "v1.21.3", "2026-12-03", "Version 1.21.3 · 12-3-2026"),
     ("beta", "v1.9.0-beta.1", "", "Version 1.9.0-beta.1"),
-    ("nightly", "", "2026-12-04", "Build aaaaaaaa · 12/4/2026"),
+    ("nightly", "", "2026-12-04", "Build aaaaaaaa · 12-4-2026"),
 ])
 def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(
     channel, tag, date, detail, english_update_dates,
@@ -3683,8 +3684,7 @@ return {requests,heading:markup.includes('Browse Releases by Channel'),
   switchNightly:picker('up-lxc-channel').includes('value="nightly"')};
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
     assert result == {
-        "requests": [["/api/v1/update/releases?channel=beta", "GET"],
-                     ["/api/v1/update/releases?channel=alpha", "GET"]],
+        "requests": [["/api/v1/update/releases?channel=beta", "GET"]],
         "heading": True, "label": True, "saveHidden": True,
         "visibleBeforeChoice": True, "disabledBeforeChoice": True,
         "enabledAfterChoice": True, "placeholder": True,
@@ -3984,14 +3984,14 @@ return {first,last,returned,beforeSwitch,cleared,switched,requests,staleWarning,
     first_dates = re.findall(r'<td data-label="Release Date">(.*?)</td>', result["first"]["html"])
     last_dates = re.findall(r'<td data-label="Release Date">(.*?)</td>', result["last"]["html"])
     assert first_dates == [
-        '12/3/2026 <span class="update-release-clock">5:05 PM</span>', "12/2/2026", "—", "—", "—",
+        '12-3-2026 <span class="update-release-clock">5:05 PM</span>', "12-2-2026", "—", "—", "—",
     ]
-    assert last_dates == ['12/3/2026 <span class="update-release-clock">2:00 PM</span>', "12/3/2026"]
+    assert last_dates == ['12-3-2026 <span class="update-release-clock">2:00 PM</span>', "12-3-2026"]
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
     assert result["beforeSwitch"] == result["last"]
-    assert result["cleared"] and result["requests"] == 4
+    assert result["cleared"] and result["requests"] == 3
     assert re.findall(r'<td>(v[\d.]+)</td>', result["switched"]["html"]) == [
         "v3.0.7", "v3.0.6", "v3.0.5", "v3.0.4", "v3.0.3",
     ]
@@ -4027,8 +4027,8 @@ return $('#up-version-comparison').innerHTML;
     ]
     before = result.split("Installed Build Date", 1)[1].split("</div>", 1)[0]
     after = result.split("Latest Preview Build", 1)[1].split("</div>", 1)[0]
-    assert "12/4/2026" in before
-    assert ("12/5/2026" if latest_at.startswith("2026-12-05") else "12/4/2026") in after
+    assert "12-4-2026" in before
+    assert ("12-5-2026" if latest_at.startswith("2026-12-05") else "12-4-2026") in after
     assert 'class="update-newer"' in after
     for value, suffix in ((before, installed_suffix), (after, latest_suffix)):
         if suffix:
@@ -4250,36 +4250,48 @@ return {message:$('#up-pr-inspection-message').innerHTML,
     assert "update-check-icon" not in got["message"]
     assert not got["result"] and got["enabled"]
 
-@pytest.mark.parametrize("stage", ["stable", "rc", "beta", "alpha"])
-def test_advanced_catalogue_preserves_update_policy_without_an_exact_release(stage):
-    """An editable check policy can still find a more stable release."""
+@pytest.mark.parametrize("rate_limited", [False, True])
+def test_release_catalogue_loads_on_picker_open_and_errors_only_on_browse(rate_limited):
     got = _update_actions("""
-let toggle, writes=0;
+const requests=[];
 const j=async url=>{
-  if(url.endsWith('channel=alpha'))return {items:[{stage:data.stage}]};
-  if(url==='/api/v1/config')writes++;
-  $('#up-advanced-card').addEventListener=(name,handler)=>{
-    if(name==='updateadvancedshown')toggle=handler;
-  };
+  if(url.startsWith('/api/v1/update/releases')){
+    requests.push(url);
+    if(data.rate_limited){
+      commandResponseStatus=429;
+      return {error:'GitHub rate limit · Retry in 11 min'};
+    }
+    return {items:[{stage:'stable',tag:'v1.21.7',published:'2026-12-06'}]};
+  }
   return data;
 };
 """, """
+$('#up-advanced-card').events.updateadvancedshown?.();
 const channel=$('#up-channel');
-channel.value='beta';
+const openPicker=channel.events.pointerdown;
+channel.value='stable';
 channel.options=['stable','rc','beta','alpha','nightly'].map(value=>({value}));
 Object.defineProperty(channel,'selectedOptions',{
   get:()=>channel.options.filter(option=>option.value===channel.value),
 });
-toggle();
 await new Promise(resolve=>setImmediate(resolve));
-return {selected:channel.value,writes,
-  enabled:channel.options.filter(option=>!option.disabled).map(option=>option.value),
-  visible:channel.options.filter(option=>!option.hidden).map(option=>option.value),
-  browseDisabled:$('#up-releases').disabled,message:$('#up-advanced-message').innerHTML};
-""", _payload(stage=stage, settings={"update_channel": "beta"}))
-    choices = ["stable", "rc", "beta", "alpha", "nightly"]
-    assert got == {"selected": "beta", "writes": 0, "enabled": choices,
-                   "visible": choices, "browseDisabled": stage != "beta", "message": ""}
+const before=[...requests], openingMessage=$('#up-release-message').innerHTML;
+openPicker();
+await new Promise(resolve=>setImmediate(resolve));
+const afterPicker=[...requests], pickerMessage=$('#up-release-message').innerHTML;
+if(!data.rate_limited){
+  openPicker();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+await click('#up-releases');
+return {before,openingMessage,afterPicker,pickerMessage,requests,result:$('#up-release-message').innerHTML};
+""", _payload(rate_limited=rate_limited))
+    assert got["before"] == []
+    assert not got["openingMessage"] and not got["pickerMessage"]
+    assert got["afterPicker"] == ["/api/v1/update/releases?channel=alpha"]
+    assert got["requests"] == ["/api/v1/update/releases?channel=alpha",
+                               "/api/v1/update/releases?channel=stable"]
+    assert ("GitHub rate limit · Retry in 11 min" in got["result"]) is rate_limited
 
 
 def test_status_refresh_updates_nightly_release_controls():

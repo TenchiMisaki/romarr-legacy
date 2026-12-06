@@ -63,8 +63,9 @@ class GitHubMetadataRateLimited(GitHubMetadataError):
 
     def __init__(self, retry_after):
         self.retry_after = max(1, math.ceil(retry_after))
-        super().__init__("rate_limited",
-                         f"{self.status_message} Try again in {self.retry_after} seconds.")
+        wait = (f"{self.retry_after} sec" if self.retry_after < 60
+                else f"{math.ceil(self.retry_after / 60)} min")
+        super().__init__("rate_limited", f"GitHub rate limit · Retry in {wait}")
 
 
 class GitHubMetadataBusy(ValueError):
