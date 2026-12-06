@@ -3550,7 +3550,7 @@ return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').in
 
 
 def test_initial_catalogue_failure_stays_quiet_until_an_explicit_action():
-    """Background dropdown discovery must not look like a user-initiated check failed."""
+    """A failed picker lookup stays quiet until the user clicks Browse Releases."""
     observed = _update_actions("""
 const failure='Update check failed';
 let reads=0;
@@ -3564,17 +3564,19 @@ const j=async url=>{
 };
 """, """
 await new Promise(resolve=>setImmediate(resolve));
+const before=reads;
+await $('#up-lxc-channel').events.pointerdown();
 const quiet=!$('#up-lxc-status').innerHTML&&!$('#up-msg').innerHTML;
 $('#up-channel').value='stable';
 $('#up-channel').onchange();
 await click('#up-releases');
-return {quiet,reads,manual:$('#up-release-message').innerHTML.includes(failure)};
+return {before,quiet,reads,manual:$('#up-release-message').innerHTML.includes(failure)};
 """, _payload(lxc_channel_switch=True))
-    assert observed == {"quiet": True, "reads": 2, "manual": True}
+    assert observed == {"before": 0, "quiet": True, "reads": 2, "manual": True}
 
 
 def test_lxc_install_channels_require_exact_stage():
-    """Stable makes Beta valid for browsing but cannot keep Beta visible for LXC installs."""
+    """Both browse-only pickers offer only release stages with published builds."""
     result = _update_actions("""
 const channels=['stable','rc','beta','alpha','nightly'];
 let select, releaseReads=0;
@@ -3594,13 +3596,19 @@ const j=async url=>{
   return data;
 };
 """, """
-await new Promise(resolve=>setImmediate(resolve));
-return {releaseReads,selected:select.value, switchDisabled:$('#up-lxc-check').disabled,
+const browse=$('#up-channel');
+browse.options=channels.filter(value=>value!=='nightly').map(value=>({value,hidden:false,disabled:false}));
+const before=releaseReads;
+await select.events.pointerdown();
+await browse.events.pointerdown();
+return {before,releaseReads,browse:browse.options.filter(option=>!option.hidden).map(option=>option.value),
+  selected:select.value, switchDisabled:$('#up-lxc-check').disabled,
   placeholder:$('#page').innerHTML.includes('id="up-lxc-channel" aria-label="LXC channel"><option value="" selected hidden>Choose a channel</option>'),
   visible:select.options.filter(option=>!option.hidden).map(option=>option.value),
   disabled:select.options.filter(option=>option.disabled).map(option=>option.value)};
 """, _payload(lxc_channel_switch=True))
-    assert result == {"releaseReads": 1, "selected": "", "switchDisabled": True, "placeholder": True,
+    assert result == {"before": 0, "releaseReads": 1, "browse": ["stable", "rc"],
+                      "selected": "", "switchDisabled": True, "placeholder": True,
                       "visible": ["stable", "rc", "nightly"], "disabled": ["beta", "alpha"]}
 
 
@@ -3628,10 +3636,11 @@ const j=async url=>{
 };
 globalThis.confirm=()=>true;
 """, """
+const loading=$('#up-lxc-channel').events.pointerdown();
 const switching=click('#up-lxc-check');
 await new Promise(resolve=>setImmediate(resolve));
 finishCatalogue({items:data.beta_available?[{stage:'stable'},{stage:'beta'}]:[{stage:'stable'}]});
-await new Promise(resolve=>setImmediate(resolve));
+await loading;
 finishCheck({ok:true,channel:'beta',tag:'v1.9.0-beta.1',label:'v1.9.0-beta.1',
   revision:'a'.repeat(40),receipt:'b'.repeat(32)});
 await switching;

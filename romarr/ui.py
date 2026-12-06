@@ -10455,7 +10455,7 @@ RENDER.update=async()=>{
     if(remaining>0)return new Promise(resolve=>setTimeout(resolve,remaining));
   };
   let topCheckPending=false, manualResultCurrent=false, topCheckRun=null;
-  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null, refreshLxcCatalogue=null;
+  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null;
   let lxcOfferGeneration=0;
   let lxcInstallSnapshot=null;
   let manualCheckPending=false, lxcCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
@@ -12064,8 +12064,8 @@ RENDER.update=async()=>{
       showSwitchFailure();
       syncLxcSwitch();
     };
-    let availableLxcStages=null, renderedInstalledChannel=installedChannel();
-    const syncPicker=enhanceChannelPicker(channel,'up-lxc');
+    let availableLxcStages=new Set(['stable']), renderedInstalledChannel=installedChannel();
+    const syncPicker=enhanceChannelPicker(channel,'up-lxc',loadLxcChannels);
     syncLxcSwitch=()=>{
       if(topOffer&&!matchesDisplayedLxcTarget(topOffer.checkedTarget))clearLxcUpdate();
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
@@ -12081,8 +12081,7 @@ RENDER.update=async()=>{
       for(const option of options){
         if(!option.value)continue;
         const installed=option.value===renderedInstalledChannel;
-        if(availableLxcStages)option.hidden=!installed&&option.value!=='nightly'&&!availableLxcStages.has(option.value);
-        if(installed)option.hidden=false;
+        option.hidden=!installed&&option.value!=='nightly'&&!availableLxcStages.has(option.value);
         option.disabled=installed||!!option.hidden;
         option.textContent=updateChannelName(option.value)+(installed?' — Installed':'');
       }
@@ -12093,18 +12092,19 @@ RENDER.update=async()=>{
         showSwitchFailure();
       }
     };
-    const setChannelAvailability=items=>{
-      availableLxcStages=new Set(items.map(item=>item.stage));
+    async function loadLxcChannels(){
+      let stages;
+      try{
+        stages=(await readReleaseCatalogue()).map(item=>item.stage);
+      }catch{
+        // Keep the standard channels accessible. Switch Now verifies the exact build.
+        stages=['stable'];
+      }
+      if(!currentUpdate())return;
+      availableLxcStages=new Set(stages);
       renderChannelAvailability();
       syncLxcSwitch();
-    };
-    refreshLxcCatalogue=()=>{
-      if(!channel.options?.length||(releaseCatalogueExpires&&Date.now()<releaseCatalogueExpires))return;
-      void readReleaseCatalogue().then(items=>{
-        if(currentUpdate())setChannelAvailability(items);
-      }).catch(()=>{}); // Explicit actions report catalogue failures.
-    };
-    refreshLxcCatalogue();
+    }
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     let topOffer=null, topOfferTimer=null;
@@ -12395,27 +12395,30 @@ RENDER.update=async()=>{
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
-      const stages=['alpha','beta','rc','stable'];
-      const mostStable=Math.max(-1,...items.map(item=>stages.indexOf(item.stage)));
-      availableReleaseChannels=new Set(stages.slice(0,mostStable+1));
       if(browseOnly()){
-        for(const option of channelSelect.options){
-          if(!option.value)continue;
-          const missing=!availableReleaseChannels.has(option.value);
-          option.disabled=missing;
-          if(d.lxc_channel_switch)option.textContent=updateChannelName(option.value)+(missing?' — No releases yet':'');
-          else option.hidden=missing;
-        }
-        if(channelSelect.selectedOptions?.[0]?.disabled){
-          channelSelect.value='';
-          resetReleaseList();
-        }
+        availableReleaseChannels=new Set(items.map(item=>item.stage));
+      }else{
+        const stages=['alpha','beta','rc','stable'];
+        const mostStable=Math.max(-1,...items.map(item=>stages.indexOf(item.stage)));
+        availableReleaseChannels=new Set(stages.slice(0,mostStable+1));
       }
-      syncReleaseControl();
-      syncAdvancedActions();
     }catch{
-      // Leave the existing options usable without raising a browse error.
+      if(!currentUpdate()||!browseOnly())return;
+      // A failed lookup stays quiet until Browse Releases is clicked.
+      availableReleaseChannels??=new Set(['stable']);
     }
+    if(browseOnly()){
+      for(const option of channelSelect.options){
+        if(!option.value)continue;
+        option.hidden=option.disabled=!availableReleaseChannels.has(option.value);
+      }
+      if(channelSelect.selectedOptions?.[0]?.disabled){
+        channelSelect.value='';
+        resetReleaseList();
+      }
+    }
+    syncReleaseControl();
+    syncAdvancedActions();
   }
   $('#up-advanced-toggle').onclick=()=>{
     if(!currentUpdate()||typeof ROMTHEME==='undefined')return;
@@ -12705,7 +12708,6 @@ RENDER.update=async()=>{
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
       if(document.hidden||actionPending()||polling)return;
-      refreshLxcCatalogue?.();
       if(d.settings?.update_check===true||waitingForCheck())
         void refresh(true,5000,!RENDER.update.deferredChannelCheck);
     },60000);
