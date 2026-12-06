@@ -10642,6 +10642,7 @@ RENDER.update=async()=>{
     const installedPreviewStamp=checkedPreviewStamp||build.source_committed_at||'';
     const installedPreviewDate=buildDate(installedPreviewStamp.slice(0,10),installedPreviewStamp);
     const previewTarget=previewBuild&&latestPreview?.installed===build.source_revision?latestPreview:null;
+    const newerPreview=previewTarget&&previewTarget.revision!==build.source_revision;
     const previewDates=previewTarget&&previewTarget.revision===build.source_revision
       ?[esc(installedPreviewDate.label),esc(previewTarget.date.label)]
       :pairedBuildDates(installedPreviewDate,previewTarget?.date,build.source_revision,previewTarget?.revision);
@@ -10712,7 +10713,7 @@ RENDER.update=async()=>{
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
       +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
       +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
-          +comparisonCell('Latest Preview Build',previewDates[1],previewTarget?'update-newer':'')
+          +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :showDates?comparisonCell('Build type',esc(buildType))
           +comparisonCell('Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')

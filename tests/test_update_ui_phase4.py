@@ -4038,6 +4038,7 @@ return $('#up-version-comparison').innerHTML;
     after = result.split("Latest Preview Build", 1)[1].split("</div>", 1)[0]
     assert "12/4/2026" in before
     assert ("12/5/2026" if latest_at.startswith("2026-12-05") else "12/4/2026") in after
+    assert 'class="update-newer"' in after
     for value, suffix in ((before, installed_suffix), (after, latest_suffix)):
         if suffix:
             assert suffix in value
@@ -4069,6 +4070,8 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert "Updates</h2>" in result["heading"]
     assert "<span>Installed build</span><strong>Development</strong>" in result["identity"]
     assert "<span>Source revision</span>" in result["identity"] and "aaaaaaaa" in result["identity"]
+    latest = result["identity"].split("Latest Preview Build", 1)[1].split("</div>", 1)[0]
+    assert "update-newer" not in latest
     assert 'data-state="current"' in result["status"] and "Updates" in result["status"]
     assert not result["apply"]
 
