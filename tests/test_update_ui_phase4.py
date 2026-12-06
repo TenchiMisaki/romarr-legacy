@@ -747,6 +747,7 @@ def test_nightly_missing_metadata_does_not_make_release_current():
 
 @pytest.mark.parametrize("kind,label", [
     ("docker", "Docker / Docker Compose"), ("windows", "Windows"), ("git", "Git checkout"),
+    ("lxc", "Proxmox LXC"),
 ])
 def test_update_installation_line_only_shows_the_installation_type(kind, label):
     html = _update(_payload(
@@ -756,7 +757,7 @@ def test_update_installation_line_only_shows_the_installation_type(kind, label):
         build={"type": "release", "source_ref": "refs/tags/v1.21.0",
                "source_repository": "BlizzHacker/romarr", "source_revision": "a" * 40},
     ))["html"]
-    install_line = f'<p class="help update-install">{label}</p>'
+    install_line = f'<p class="help update-install">Installation type: {label}</p>'
     assert install_line in html
     assert html.index('Last successful check · ') < html.index(install_line)
     assert 'refs/tags/v1.21.0' not in html
@@ -4133,12 +4134,14 @@ data.build.source_revision='c'.repeat(40);
 await RENDER.update();
 return {before,current,newer,failed,reopened,browseOnly,available,nextBuild:installed(),comparison:comparison()};
 """, _payload(
+        install={"kind": "lxc"},
         build={"type": "development", "source_ref": "refs/pull/42/head",
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
     ))
     assert "Last checked · —" in result["before"]
     assert result["browseOnly"]
     assert '</div></div><p class="help update-install update-preview-checked">Last checked · ' in result["comparison"]
+    assert '<p class="help update-install">Installation type: Proxmox LXC</p>' in result["before"]
     assert result["available"]
     assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
     assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
