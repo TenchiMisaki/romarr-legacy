@@ -117,20 +117,22 @@ function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 
   return { state, env, invoke };
 }
 
-test('model selection follows PR size and uses Flash-Lite when size is unknown', async t => {
+test('model selection follows PR size and uses a free large-diff model when size is unknown', async t => {
+  const small = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+  const large = 'nvidia/nemotron-3.5-super-vl:free';
   const cases = [
-    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'flash'],
-    ['both small-diff limits', { changed_files: 10, additions: 400, deletions: 100 }, 'flash'],
-    ['too many files', { changed_files: 11, additions: 5, deletions: 5 }, 'flash-lite'],
-    ['too many changed lines', { changed_files: 1, additions: 400, deletions: 101 }, 'flash-lite'],
-    ['missing statistics', { changed_files: 1, additions: 2 }, 'flash-lite'],
-    ['malformed statistics', { changed_files: 1, additions: -1, deletions: 0 }, 'flash-lite'],
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, small],
+    ['both small-diff limits', { changed_files: 10, additions: 400, deletions: 100 }, small],
+    ['too many files', { changed_files: 11, additions: 5, deletions: 5 }, large],
+    ['too many changed lines', { changed_files: 1, additions: 400, deletions: 101 }, large],
+    ['missing statistics', { changed_files: 1, additions: 2 }, large],
+    ['malformed statistics', { changed_files: 1, additions: -1, deletions: 0 }, large],
   ];
   for (const [label, size, model] of cases) {
     await t.test(label, async () => {
       const { state, invoke } = fixture(size);
       await invoke();
-      assert.equal(JSON.parse(state.payloads[0]).model, `google/gemini-2.5-${model}`);
+      assert.equal(JSON.parse(state.payloads[0]).model, model);
     });
   }
 });
@@ -277,8 +279,8 @@ function stalledBody(request) {
 
 test('one stalled HTTP 200 body retries the same model request and posts only one review', async t => {
   const cases = [
-    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash'],
-    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash-lite'],
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'nvidia/nemotron-3-ultra-550b-a55b:free'],
+    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'nvidia/nemotron-3.5-super-vl:free'],
   ];
   for (const [label, size, model] of cases) {
     await t.test(label, async t => {
