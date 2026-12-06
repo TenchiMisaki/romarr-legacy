@@ -305,12 +305,12 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
   font-weight:600;border:0;border-radius:var(--r-sm);cursor:pointer;
   font-size:13px;line-height:1.35;
   transition:filter var(--t),box-shadow var(--t),transform var(--t)}
-.btn:hover{filter:brightness(1.07);box-shadow:var(--shadow-1)}
+.btn:hover:where(:not(:disabled)){filter:brightness(1.07);box-shadow:var(--shadow-1)}
 .btn:active{transform:translateY(1px)}
 .btn:disabled{opacity:.55;cursor:default;filter:none;transform:none}
 .btn.ghost{background:var(--surface);color:var(--fg);
   border:1px solid var(--line);box-shadow:var(--edge)}
-.btn.ghost:hover{background:var(--surface-2);border-color:var(--accent-line);
+.btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
   filter:none}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .card{background:var(--surface);border:1px solid var(--line);
