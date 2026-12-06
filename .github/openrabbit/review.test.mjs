@@ -34,7 +34,7 @@ test('honor the later deadline and require confirmation if no reset is provided'
   assert.throws(() => holdReason('broken', false, now), /Unrecognized/);
 });
 
-function fixture() {
+function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 }) {
   const fork = { full_name: repository };
   const state = { hold: null, providerCalls: 0, published: [], wait: false, latest: head };
   const env = {
@@ -95,13 +95,13 @@ function fixture() {
     }
     assert.match(pathname, /\/pulls\/\d+$/);
     return Response.json({
-      state: 'open', draft: false,
+      state: 'open', draft: false, ...changeSize,
       head: { sha: state.latest, repo: fork }, base: { ref: 'main', repo: fork },
     });
   }
-  async function review({ llmApiUrl }) {
+  async function review({ llmApiUrl, llmModel }) {
     const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
-      method: 'POST', body: '{"model":"openrouter/free","messages":[]}', signal: AbortSignal.timeout(1500),
+      method: 'POST', body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
     });
     state.relayStatus = response.status;
     if (!response.ok) throw new Error('Review provider returned an error.');
@@ -116,6 +116,24 @@ function fixture() {
   const invoke = (mode = 'review') => run({ mode, env, fetch, review });
   return { state, env, invoke };
 }
+
+test('model selection follows PR size and uses Flash-Lite when size is unknown', async t => {
+  const cases = [
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'flash'],
+    ['both small-diff limits', { changed_files: 10, additions: 400, deletions: 100 }, 'flash'],
+    ['too many files', { changed_files: 11, additions: 5, deletions: 5 }, 'flash-lite'],
+    ['too many changed lines', { changed_files: 1, additions: 400, deletions: 101 }, 'flash-lite'],
+    ['missing statistics', { changed_files: 1, additions: 2 }, 'flash-lite'],
+    ['malformed statistics', { changed_files: 1, additions: -1, deletions: 0 }, 'flash-lite'],
+  ];
+  for (const [label, size, model] of cases) {
+    await t.test(label, async () => {
+      const { state, invoke } = fixture(size);
+      await invoke();
+      assert.equal(JSON.parse(state.payloads[0]).model, `google/gemini-2.5-${model}`);
+    });
+  }
+});
 
 test('one 429 creates a shared hold and later PRs never reach the provider', async () => {
   const { state, env, invoke } = fixture();
@@ -257,18 +275,27 @@ function stalledBody(request) {
   }));
 }
 
-test('one stalled HTTP 200 body retries the same request and posts only one review', async t => {
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
-  const { state, env, invoke } = fixture();
-  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
-  state.providerPlan = (request, attempt) =>
-    attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
-  assert.match(await invoke(), /OpenRabbit reviewed/);
-  assert.equal(state.providerCalls, 2);
-  assert.deepEqual(state.payloads, Array(2).fill('{"model":"openrouter/free","messages":[]}'));
-  assert.equal(state.published.length, 1);
-  assert.equal(state.hold, null);
+test('one stalled HTTP 200 body retries the same model request and posts only one review', async t => {
+  const cases = [
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash'],
+    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash-lite'],
+  ];
+  for (const [label, size, model] of cases) {
+    await t.test(label, async t => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
+      const { state, env, invoke } = fixture(size);
+      env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
+      state.providerPlan = (request, attempt) =>
+        attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
+      assert.match(await invoke(), /OpenRabbit reviewed/);
+      assert.equal(state.providerCalls, 2);
+      const request = JSON.stringify({ model, messages: [] });
+      assert.deepEqual(state.payloads, [request, request]);
+      assert.equal(state.published.length, 1);
+      assert.equal(state.hold, null);
+    });
+  }
 });
 
 test('two stalled bodies end the review without a third request', async t => {
