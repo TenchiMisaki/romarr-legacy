@@ -759,8 +759,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-newer{color:var(--warn)}
 .card p.update-preview-checked,.card p.update-last-success{padding-inline-start:13px}
 .update-preview-checked time{display:inline-block}
-.update-comparison .update-release-date{display:inline-block;max-width:100%;color:var(--fg-2)}
-@media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
 #page:has(>.update-overview){max-width:1200px}
@@ -10444,8 +10442,6 @@ RENDER.update=async()=>{
   };
   const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
   const publicationDate=value=>publicationBuildDate(value).label;
-  const releaseVersionDetail=(version,date)=>esc(version)
-    +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
@@ -10637,9 +10633,7 @@ RENDER.update=async()=>{
       &&['development_build','running_version_unknown'].includes(check.reason);
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
-    const showDates=['nightly','alpha','beta','rc'].includes(channel);
-    const latestDateMatches=check.last_success_channel===channel
-      &&(nightly||!stale&&release&&check.last_success_version===release);
+    const latestDateMatches=nightly&&check.last_success_channel===channel;
     const committedDate=publicationBuildDate(known?build.source_committed_at:'');
     const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
     const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
@@ -10654,11 +10648,11 @@ RENDER.update=async()=>{
       ?pairedBuildDates(installedPreviewDate,previewTargetDate,build.source_revision,previewCheck.latest_revision)
       :[esc(installedPreviewDate.label),esc(previewTargetDate?.label||'—')];
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
-    const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
-    const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
+    const installed=nightly?installedDate.label:displayStableVersion(installedVersion)||'—';
+    const latest=nightly?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
       :!stale&&comparable&&release?displayStableVersion(release):'—';
     let installedDetail=esc(installed);
-    let latestDetail=showDates?esc(latest):releaseVersionDetail(latest,latest==='—'?'':latestDate.label);
+    let latestDetail=esc(latest);
     if(nightly&&state==='available') [installedDetail,latestDetail]=pairedBuildDates(installedDate,latestDate,nightlyRevision,check.latest_revision);
     if(nightly&&state==='current'&&installed=== '—'&&latest!=='—')installedDetail=latestDetail;
     if(nightly&&state==='current'&&latest==='—'&&installed!=='—')latestDetail=installedDetail;
@@ -10717,11 +10711,11 @@ RENDER.update=async()=>{
     const focusTarget=focusedAction&&[focusedAction,'#up-apply','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
-    $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
-      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
+    $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&nightly?' has-build-dates':'')+'">'
+      +comparisonCell(!previewBuild&&nightly?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
       +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
-        :showDates?comparisonCell('Build type',esc(buildType))
+        :nightly?comparisonCell('Build type',esc(buildType))
           +comparisonCell(nightly&&!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')
         :comparisonCell('Build type',esc(buildType))
