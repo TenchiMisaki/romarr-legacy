@@ -10711,13 +10711,15 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&nightly?' has-build-dates':'')+'">'
-      +comparisonCell(!previewBuild&&nightly?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
-      +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
+      +(previewBuild?comparisonCell('Installed build','Development')
+          +comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :nightly?comparisonCell('Build type',esc(buildType))
-          +comparisonCell(nightly&&!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
+          +comparisonCell('Installed build date',installedDetail)
+          +comparisonCell(!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')
-        :comparisonCell('Build type',esc(buildType))
+        :comparisonCell('Installed build',installedDetail)
+          +comparisonCell('Build type',esc(buildType))
           +comparisonCell(verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
             (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':''))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')

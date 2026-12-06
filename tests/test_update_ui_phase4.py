@@ -715,8 +715,10 @@ def test_nightly_installed_date_comes_from_build_before_checking(english_update_
         check_status={"state": "never_checked", "channel": "nightly"},
         settings={"update_channel": "nightly"},
     ))["html"]
-    assert "<span>Installed build date</span><strong>12-2-2026</strong>" in html
-    assert "<span>Latest build date</span><strong>—</strong>" in html
+    build_type = "<span>Build type</span><strong>Nightly</strong>"
+    installed = "<span>Installed build date</span><strong>12-2-2026</strong>"
+    latest = "<span>Latest build date</span><strong>—</strong>"
+    assert html.index(build_type) < html.index(installed) < html.index(latest)
 
 
 @pytest.mark.parametrize("reason", ["rate_limited", "nightly_build_changed"])
