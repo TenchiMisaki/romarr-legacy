@@ -11853,17 +11853,20 @@ RENDER.update=async()=>{
         return catalogue.items;
       }).catch(error=>{releaseCatalogue=null;releaseCatalogueExpires=0;throw error;});
   };
-  const enhanceChannelPicker=(channel,id,onOpen)=>{
+  const enhanceChannelPicker=(channel,id,beforeOpen)=>{
     if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
-      if(onOpen)channel.addEventListener?.('pointerdown',onOpen);
+      if(beforeOpen)channel.addEventListener?.('pointerdown',beforeOpen);
       return ()=>{};
     }
     const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
     const accessibleName=channel.getAttribute('aria-label');
     const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
     if(labelElement)labelElement.htmlFor=trigger.id;
+    let opening=null;
     const close=()=>{
+      opening=null;
       options.hidden=true;
+      trigger.removeAttribute('aria-busy');
       trigger.setAttribute('aria-expanded','false');
       document.removeEventListener('pointerdown',dismissOutside);
       window.removeEventListener('hashchange',close);
@@ -11891,14 +11894,23 @@ RENDER.update=async()=>{
         }
       }
     };
-    trigger.onclick=()=>{
-      if(!options.hidden){close();return;}
-      options.hidden=false;
-      trigger.setAttribute('aria-expanded','true');
+    trigger.onclick=async()=>{
+      if(opening||!options.hidden){close();return;}
+      const request={};
+      opening=request;
       document.addEventListener('pointerdown',dismissOutside);
       window.addEventListener('hashchange',close,{once:true});
+      if(beforeOpen){
+        trigger.setAttribute('aria-busy','true');
+        await beforeOpen();
+      }
+      if(opening!==request)return;
+      if(!currentUpdate()||trigger.disabled||picker.closest('[hidden]')){close();return;}
+      opening=null;
+      trigger.removeAttribute('aria-busy');
+      options.hidden=false;
+      trigger.setAttribute('aria-expanded','true');
       syncPicker();
-      onOpen?.();
     };
     options.onclick=event=>{
       const button=event.target.closest('button[data-channel]');
@@ -11910,7 +11922,7 @@ RENDER.update=async()=>{
       trigger.focus();
     };
     picker.onkeydown=event=>{
-      if(event.key==='Escape'&&!options.hidden){
+      if(event.key==='Escape'&&(opening||!options.hidden)){
         event.preventDefault();
         close();
         trigger.focus();
@@ -12256,7 +12268,7 @@ RENDER.update=async()=>{
     syncAdvancedActions();
   };
   let availableReleaseChannels=null;
-  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release',()=>void loadReleaseChannels());
+  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release',loadReleaseChannels);
   const syncReleaseControl=()=>{
     syncReleasePicker();
     const nightly=channelSelect.value==='nightly';
@@ -12273,10 +12285,8 @@ RENDER.update=async()=>{
   if(releaseRows.length)renderReleasePage();
   if(restoreReleaseList&&view.releaseRowsStale)releaseSay(savedReleaseMessage);
   const advanced=$('#up-advanced-card');
-  let checkingReleaseChannels=false;
   async function loadReleaseChannels(){
-    if(!currentUpdate()||checkingReleaseChannels)return;
-    checkingReleaseChannels=true;
+    if(!currentUpdate())return;
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
@@ -12297,8 +12307,8 @@ RENDER.update=async()=>{
       syncReleaseControl();
       syncAdvancedActions();
     }catch{
-      // A catalogue lookup must not block the picker or raise a browse error.
-    }finally{checkingReleaseChannels=false;}
+      // Leave the existing options usable without raising a browse error.
+    }
   }
   $('#up-advanced-toggle').onclick=()=>{
     if(!currentUpdate()||typeof ROMTHEME==='undefined')return;
