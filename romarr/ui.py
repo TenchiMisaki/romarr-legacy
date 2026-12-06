@@ -10767,14 +10767,14 @@ RENDER.update=async()=>{
       +'<p class="help">Choose a different channel and click Switch Now. ROMarr will ask you to confirm the build before installing it.</p>'
       +'<p class="help">If no build is available, use the '+upgradeGuide+'.</p>'
       +'<h4>Switch LXC Channel</h4><div class="update-lxc-controls">'
-      +'<select id="up-lxc-channel" aria-label="LXC channel"><option value="" hidden>Channel</option>'
+      +'<select id="up-lxc-channel" aria-label="LXC channel"><option value="" selected hidden>Choose a channel</option>'
       +channels.map(([value,label])=>{
         const installed=d.settings?.update_channel_managed===true&&value===d.settings.update_channel;
         return '<option value="'+value+'"'+(installed?' disabled':'')
-          +(value==='stable'&&!installed?' selected':'')+'>'+label+(installed?' — Installed':'')+'</option>';
+          +'>'+label+(installed?' — Installed':'')+'</option>';
       }).join('')
       +'</select>'+channelPickerMarkup('up-lxc','LXC channels')
-      +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch Now</button>'
+      +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check" disabled>Switch Now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
       +checkIndicatorMarkup('checking')+'<span>Installing<span class="update-progress-dots" aria-hidden="true"></span></span></span></div></div>'
       +'<p class="help update-action-error" id="up-lxc-retry-message" role="status" hidden></p></section>':'')
@@ -11865,7 +11865,7 @@ RENDER.update=async()=>{
     const dismissOutside=event=>{if(!picker.contains(event.target))close();};
     let markup='';
     const syncPicker=()=>{
-      const label=channel.selectedOptions[0]?.textContent||(id==='up-lxc'?'Channel':'Choose a channel');
+      const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
       trigger.textContent=label;
       trigger.setAttribute('aria-label',accessibleName+': '+label);
       trigger.disabled=channel.disabled;
@@ -11962,8 +11962,7 @@ RENDER.update=async()=>{
         option.textContent=updateChannelName(option.value)+(installed?' — Installed':'');
       }
       if(installedChanged||channel.selectedOptions?.[0]?.disabled){
-        const stable=options.find(option=>option.value==='stable'&&!option.disabled);
-        channel.value=stable?.value||'';
+        channel.value='';
         view.lxcChannel=channel.value;
         lxcStatus('');
         showSwitchFailure();
@@ -12067,8 +12066,7 @@ RENDER.update=async()=>{
               const wasVerified=availableLxcStages?.has(selected);
               unavailable.hidden=unavailable.disabled=true;
               if(wasVerified)lxcStatus(updateChannelName(selected)+' is no longer available. Choose another channel.');
-              const stable=Array.from(channel.options).find(option=>option.value==='stable'&&!option.disabled);
-              channel.value=stable?.value||'';
+              channel.value='';
               view.lxcChannel=channel.value;
               showSwitchFailure();
             }

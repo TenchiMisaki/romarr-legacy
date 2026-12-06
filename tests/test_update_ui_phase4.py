@@ -3556,18 +3556,19 @@ const j=async url=>{
 };
 """, """
 await new Promise(resolve=>setImmediate(resolve));
-return {releaseReads,selected:select.value,
+return {releaseReads,selected:select.value, switchDisabled:$('#up-lxc-check').disabled,
+  placeholder:$('#page').innerHTML.includes('id="up-lxc-channel" aria-label="LXC channel"><option value="" selected hidden>Choose a channel</option>'),
   visible:select.options.filter(option=>!option.hidden).map(option=>option.value),
   disabled:select.options.filter(option=>option.disabled).map(option=>option.value)};
 """, _payload(lxc_channel_switch=True))
-    assert result == {"releaseReads":1,"selected":"stable",
-                      "visible":["stable","rc","nightly"],"disabled":["beta","alpha"]}
+    assert result == {"releaseReads": 1, "selected": "", "switchDisabled": True, "placeholder": True,
+                      "visible": ["stable", "rc", "nightly"], "disabled": ["beta", "alpha"]}
 
 
 
 @pytest.mark.parametrize("beta_available", [False, True])
 def test_lxc_catalogue_only_keeps_an_offer_for_the_selected_channel(beta_available):
-    """A late catalogue must invalidate an offer when it replaces the selection."""
+    """A late catalogue must invalidate an offer when it clears the selection."""
     result = _update_actions("""
 let finishCatalogue, finishCheck, applyCalls=0;
 const checked=new Promise(resolve=>{finishCheck=resolve;});
@@ -3597,7 +3598,7 @@ finishCheck({ok:true,channel:'beta',tag:'v1.9.0-beta.1',label:'v1.9.0-beta.1',
 await switching;
 return {selected:$('#up-lxc-channel').value,applyCalls};
 """, _payload(lxc_channel_switch=True, beta_available=beta_available))
-    assert result == {"selected": "beta" if beta_available else "stable",
+    assert result == {"selected": "beta" if beta_available else "",
                       "applyCalls": int(beta_available)}
 
 
