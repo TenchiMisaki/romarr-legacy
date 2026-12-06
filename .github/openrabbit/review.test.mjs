@@ -275,18 +275,27 @@ function stalledBody(request) {
   }));
 }
 
-test('one stalled HTTP 200 body retries the same request and posts only one review', async t => {
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
-  const { state, env, invoke } = fixture();
-  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
-  state.providerPlan = (request, attempt) =>
-    attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
-  assert.match(await invoke(), /OpenRabbit reviewed/);
-  assert.equal(state.providerCalls, 2);
-  assert.deepEqual(state.payloads, Array(2).fill('{"model":"google/gemini-2.5-flash-lite","messages":[]}'));
-  assert.equal(state.published.length, 1);
-  assert.equal(state.hold, null);
+test('one stalled HTTP 200 body retries the same model request and posts only one review', async t => {
+  const cases = [
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash'],
+    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'google/gemini-2.5-flash-lite'],
+  ];
+  for (const [label, size, model] of cases) {
+    await t.test(label, async t => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
+      const { state, env, invoke } = fixture(size);
+      env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
+      state.providerPlan = (request, attempt) =>
+        attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
+      assert.match(await invoke(), /OpenRabbit reviewed/);
+      assert.equal(state.providerCalls, 2);
+      const request = JSON.stringify({ model, messages: [] });
+      assert.deepEqual(state.payloads, [request, request]);
+      assert.equal(state.published.length, 1);
+      assert.equal(state.hold, null);
+    });
+  }
 });
 
 test('two stalled bodies end the review without a third request', async t => {
