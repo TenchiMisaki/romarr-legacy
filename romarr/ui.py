@@ -10439,8 +10439,11 @@ RENDER.update=async()=>{
   };
   const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
   const publicationDate=value=>publicationBuildDate(value).label;
-  const releaseVersionDetail=(version,date)=>esc(version)
-    +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
+  const releaseVersionDetail=(version,date)=>{
+    const releaseDate=localDay.resolvedOptions().locale==='en-US'?date.replaceAll('/','-'):date;
+    return esc(version)+(releaseDate&&releaseDate!=='—'
+      ?' <span class="update-release-date">· '+esc(releaseDate)+'</span>':'');
+  };
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{

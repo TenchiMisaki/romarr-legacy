@@ -186,10 +186,19 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, e
     if channel == "stable":
         assert '<span>Installed build</span><strong>1.8.1</strong>' in html
         assert ('<span>Latest release</span><strong class="update-newer">1.8.2 '
-                '<span class="update-release-date">· 12/3/2026</span></strong>') in html
+                '<span class="update-release-date">· 12-3-2026</span></strong>') in html
     else:
         assert '<span>Installed build date</span><strong>12/1/2026</strong>' in html
         assert '<span>Latest build date</span><strong class="update-newer">12/3/2026</strong>' in html
+
+
+@pytest.mark.parametrize("locale,expected", [("en-US", "12-6-2026"), ("en-GB", "06/12/2026")])
+def test_latest_release_uses_local_date_order(locale, expected):
+    html = _update(_payload(latest_version="1.21.7", check_status={
+        "state": "available", "channel": "stable", "last_success_channel": "stable",
+        "last_success_version": "1.21.7", "last_success_build_date": "2026-12-06",
+    }), browser_clock=(locale, "UTC"))["html"]
+    assert f'<span class="update-release-date">· {expected}</span>' in html
 
 
 @pytest.mark.parametrize("latest,label", [("v1.21.0", "1.21"), ("1.21.2", "1.21.2")])
@@ -344,7 +353,7 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
     assert not rendered["before"] and not rendered["after"]
     assert rendered["heading"] == '<h2 id="update-heading">New Update Available</h2>'
     assert ('<strong class="update-newer">1.8.2 '
-            '<span class="update-release-date">· 12/3/2026</span></strong>') in rendered["comparison"]
+            '<span class="update-release-date">· 12-3-2026</span></strong>') in rendered["comparison"]
     assert "2026-12-03" not in rendered["comparison"]
     checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
     assert 'data-state="checking"' not in checking
