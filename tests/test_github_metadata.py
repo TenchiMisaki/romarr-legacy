@@ -446,6 +446,17 @@ def test_embedded_deadline_preserves_forbidden_headers(monkeypatch, read):
         github_metadata._FETCH_SLOT.release()
 
 
+def test_rate_limit_reports_retry_after_without_deadline_rounding(monkeypatch):
+    clock = SimpleNamespace(monotonic=lambda: 38.009)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    response = _github_reply(429, headers={"Retry-After": "90"})
+
+    error = github_metadata._observe_rate_limit(response, (None, MAIN))
+
+    assert error.retry_after == 90
+    assert github_metadata._rate_pause_until == clock.monotonic() + 90
+
+
 def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
     entered_log, release_log = Event(), Event()
     original_failure = github_metadata._github_failure
