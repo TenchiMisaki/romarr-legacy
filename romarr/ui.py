@@ -10638,8 +10638,8 @@ RENDER.update=async()=>{
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
     const showDates=['nightly','alpha','beta','rc'].includes(channel);
-    const latestDateMatches=!stale&&check.last_success_channel===channel
-      &&(nightly?verified:release&&check.last_success_version===release);
+    const latestDateMatches=check.last_success_channel===channel
+      &&(nightly||!stale&&release&&check.last_success_version===release);
     const committedDate=publicationBuildDate(known?build.source_committed_at:'');
     const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
     const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
@@ -10654,7 +10654,7 @@ RENDER.update=async()=>{
       ?pairedBuildDates(installedPreviewDate,previewTargetDate,build.source_revision,previewCheck.latest_revision)
       :[esc(installedPreviewDate.label),esc(previewTargetDate?.label||'—')];
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
-    const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
+    const installed=showDates?installedDate.label:installedVersion.replace(/^v(?=\d)/i,'')||'—';
     const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
       :!stale&&comparable&&release?displayStableVersion(release):'—';
     let installedDetail=esc(installed);
@@ -10722,7 +10722,7 @@ RENDER.update=async()=>{
       +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :showDates?comparisonCell('Build type',esc(buildType))
-          +comparisonCell('Latest build date',latestDetail,
+          +comparisonCell(nightly&&!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
             state==='available'&&latest!=='—'?'update-newer':'')
         :comparisonCell('Build type',esc(buildType))
           +comparisonCell(verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,

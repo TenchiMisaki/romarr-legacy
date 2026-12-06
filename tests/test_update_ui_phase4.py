@@ -203,13 +203,13 @@ def test_latest_release_uses_local_date_order(locale, expected):
 
 
 @pytest.mark.parametrize("latest,label", [("v1.21.0", "1.21"), ("1.21.2", "1.21.2")])
-def test_update_page_hides_only_zero_stable_patch(latest, label):
-    """Shorten display labels without losing a nonzero patch."""
+def test_installed_stable_build_keeps_its_full_patch_version(latest, label):
+    """Distinguish the exact installed version from the latest release label."""
     html = _update(_payload(
         running_version="v1.20.0", latest_version=latest,
         check_status={"state": "available", "channel": "stable"},
     ))["html"]
-    assert "<span>Installed build</span><strong>1.20</strong>" in html
+    assert "<span>Installed build</span><strong>1.20.0</strong>" in html
     assert f'<span>Latest release</span><strong class="update-newer">{label}</strong>' in html
 
 
@@ -718,6 +718,19 @@ def test_nightly_installed_date_comes_from_build_before_checking(english_update_
     ))["html"]
     assert "<span>Installed build date</span><strong>12-2-2026</strong>" in html
     assert "<span>Latest build date</span><strong>—</strong>" in html
+
+
+@pytest.mark.parametrize("reason", ["rate_limited", "nightly_build_changed"])
+def test_nightly_keeps_the_last_known_build_date_without_marking_it_newer(reason, english_update_dates):
+    html = _update(_payload(
+        running_version="0.0.0+unknown", latest_version="1.8.1",
+        check_status={"state": "error", "channel": "nightly", "reason": reason,
+                      "last_success_channel": "nightly", "last_success_build_date": "2026-12-06"},
+        settings={"update_channel": "nightly"},
+    ))["html"]
+    assert '<span>Last known build date</span><strong>12-6-2026</strong>' in html
+    assert 'class="update-newer"' not in html
+    assert '<strong>1.8.1</strong>' not in html
 
 
 def test_nightly_missing_metadata_does_not_make_release_current():
