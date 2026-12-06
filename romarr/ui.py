@@ -2227,17 +2227,20 @@ RENDER.hub=async()=>{
     const quickFilters=[['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
-      ['repacks','FitGirl & DODI Repacks','PC repacks & RSS auto-updates'],
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
-      ['nointro-archive','Myrient / No-Intro','Verified cartridge dumps'],
-      ['vimm-net',"Vimm's Lair",'Curated console classics'],
+      ['homebrew','Homebrew','Open-source console homebrew'],
+      ['libretro-thumbnails','Libretro Thumbnails','Box art & screenshots'],
       ['modrinth','Modrinth','Zero-key mods & modpacks'],
-      ['strategywiki','StrategyWiki','Open community walkthroughs']
+      ['strategywiki','StrategyWiki','Open community walkthroughs'],
+      ['demozoo','Demozoo','Retro demoscene releases']
     ];
-    const starterBar='<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
+    const visibleStarters=starters.filter(([slug])=>
+      items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
+    );
+    const starterBar=visibleStarters.length?'<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
       +'<b>Recommended Zero-Key Starter Sources</b><span class="help" style="margin:0">One click to install or open — no API key required</span></div>'
       +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
-      +starters.map(([slug,label,hint])=>{
+      +visibleStarters.map(([slug,label,hint])=>{
         const found=items.find(x=>x.slug===slug);
         const isInst=found?found.installed:(hs.searchable_plugins||[]).includes(slug);
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
@@ -2248,7 +2251,7 @@ RENDER.hub=async()=>{
               +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
             :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
           +'</div>';
-      }).join('')+'</div></div>';
+      }).join('')+'</div></div>':'';
 
     const bot=hs.discord_bot;
     const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
@@ -4901,7 +4904,7 @@ RENDER.portal=async()=>{
 
       $('#page').innerHTML=`<div class="card">
         <h3>Your library app</h3>
-        <p class="help">Open your configured library frontend (<b>RomM</b>, <b>Retrom</b>, <b>Gaseous</b>, <b>Gameyfin</b>, or <b>GG Requestz</b>) right inside ROMarr, or pop it out in a new tab. Add or edit library servers in <a href="#libraries">Settings → Libraries</a>.</p>
+        <p class="help">Open your configured library frontend (<b>RomM</b>, <b>Jellyfin / JellyEmu</b>, <b>Retrom</b>, <b>Gaseous</b>, <b>Gameyfin</b>, or <b>GG Requestz</b>) right inside ROMarr, or pop it out in a new tab. Add or edit library servers in <a href="#libraries">Settings → Libraries</a>.</p>
         ${tabBar}
         <div class="row" style="margin-bottom:10px">
           ${srvBtns||'<span class="help">No library server configured yet — add one in <a href="#libraries">Settings → Libraries</a> or enter a URL below.</span>'}
@@ -9132,7 +9135,7 @@ RENDER.setup=async()=>{
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
     content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p>';
   }else if(active===1){
-    content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
+    content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
