@@ -12493,9 +12493,6 @@ RENDER.update=async()=>{
     const details=$('#'+button.getAttribute('aria-controls'));
     if(!details)return;
     expandedPr=button;
-    button.setAttribute('aria-expanded','true');
-    details.hidden=false;
-    details.querySelector('.update-plugin-details-box').append(prResult);
     button.disabled=true;
     pendingInspection=inspected;
     try{
@@ -12519,6 +12516,7 @@ RENDER.update=async()=>{
           +'<div class="update-advanced-controls"><input id="up-pr-ack" autocomplete="off" style="width:12rem">'
           +'<button class="btn" id="up-pr-apply">Apply Preview</button></div></div></details></div>'
           :d.preview&&pr.checks_passed&&!pr.draft?'<p class="help">Restore the active preview before applying another PR.</p>':'')+'</div>';
+      details.querySelector('.update-plugin-details-box').append(prResult);
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
         const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
@@ -12526,10 +12524,14 @@ RENDER.update=async()=>{
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
+      button.setAttribute('aria-expanded','true');
+      details.hidden=false;
     }catch(error){
-      if(currentUpdate()&&inspected===inspection)
+      if(currentUpdate()&&inspected===inspection){
+        expandedPr=null;
         inspectionSay(error.message==='PR #'+number+' is closed.'?error.message+' Choose another PR.':error.message,
           error.message!=='PR #'+number+' is closed.',action);
+      }
     }
     finally{
       if(pendingInspection===inspected){

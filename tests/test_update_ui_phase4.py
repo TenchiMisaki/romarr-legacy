@@ -2680,17 +2680,22 @@ const j=async(url,options)=>{
   });
 };
 """, """
+const details=$('#up-pr-details-23');
+details.hidden=true;
 const old=inspectListedPr(22);
 const current=inspectListedPr(23);
 const enabled=!prButton(22).disabled;
 finish[22]();
 await old;
 const held=prButton(23).disabled, stale=$('#up-pr-result').innerHTML;
+const hidden=details.hidden && prButton(23).getAttribute('aria-expanded')!=='true';
 finish[23]?.();
 await current;
-return {enabled,held,stale,current:$('#up-pr-result').innerHTML.includes('PR 23'),ready:!prButton(23).disabled};
+return {enabled,held,stale,hidden,shown:!details.hidden && prButton(23).getAttribute('aria-expanded')==='true',
+  current:$('#up-pr-result').innerHTML.includes('PR 23'),ready:!prButton(23).disabled};
 """, _payload(worker_reserved=False))
-    assert result == {"enabled": True, "held": True, "stale": "", "current": True, "ready": True}
+    assert result == {"enabled": True, "held": True, "stale": "", "hidden": True,
+                      "shown": True, "current": True, "ready": True}
 
 
 def test_pr_inspection_failure_preserves_the_channel_result():
