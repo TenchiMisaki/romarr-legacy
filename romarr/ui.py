@@ -10311,8 +10311,8 @@ RENDER.update=async()=>{
     if(!installDialog.open)installDialog.showModal();
     return true;
   };
-  const confirmChannelSwitch=target=>{
-    const title='Switch to '+updateChannelName(target.channel)+'?';
+  const confirmLxcInstall=(target,switching)=>{
+    const title=switching?'Switch to '+updateChannelName(target.channel)+'?':'Update ROMarr?';
     const version=target.tag?displayStableVersion(target.tag):target.revision.slice(0,8);
     const date=buildDate(target.date).label;
     const dateSuffix=date==='—'?'':' · '+date;
@@ -10328,6 +10328,7 @@ RENDER.update=async()=>{
     note.hidden=false;
     const actions=dialog.querySelector('.update-install-actions');
     const [cancel,confirm]=actions.querySelectorAll('button');
+    confirm.textContent=switching?'Switch Now':'Update Now';
     actions.hidden=false;
     cancel.focus();
     return new Promise(resolve=>{
@@ -12092,15 +12093,16 @@ RENDER.update=async()=>{
         else clearLxcUpdate();
         return;
       }
-      const confirmed=switching?await confirmChannelSwitch(target):
-        globalThis.confirm('Install '+target.label+'? ROMarr will restart.');
+      const confirmed=await confirmLxcInstall(target,switching);
       if(!confirmed)return;
-      if(!currentUpdate()||(switching?lxcSwitchBlocked():applyBlocked())||(switching&&(sameChannel()||channel.value!==target.channel))){
-        if(switching&&installDialog?.open)installDialog.close();
+      const selectionChanged=switching?(sameChannel()||channel.value!==target.channel)
+        :(target!==topOffer||!matchesDisplayedLxcTarget(target.checkedTarget));
+      if(!currentUpdate()||(switching?lxcSwitchBlocked():applyBlocked())||selectionChanged){
+        if(installDialog?.open)installDialog.close();
         return;
       }
       if(Date.now()>=target.expiresAt){
-        if(switching&&installDialog?.open)installDialog.close();
+        if(installDialog?.open)installDialog.close();
         if(switching)failedSwitch(target.channel);
         else clearLxcUpdate();
         return;

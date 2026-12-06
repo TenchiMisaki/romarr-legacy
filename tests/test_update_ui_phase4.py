@@ -3771,10 +3771,22 @@ return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHT
 def test_lxc_check_now_offers_the_exact_release_selected_by_the_update_check(returned_tag, reply):
     """A managed Beta install can accept the Stable build that its update check selected."""
     result = _update_actions("""
-const document={activeElement:null,body:{}};
+const heading={}, close={}, note={}, cancel={focus(){}}, confirmButton={};
+const actions={querySelectorAll:()=>[cancel,confirmButton]};
+const events=new EventTarget();
+const dialog={isConnected:false,open:false,setAttribute(){},
+  addEventListener:(...args)=>events.addEventListener(...args),
+  removeEventListener:(...args)=>events.removeEventListener(...args),
+  querySelector(selector){return {'h2':heading,'[data-install-close]':close,
+    '[data-switch-note]':note,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;},
+  close(){this.open=false;events.dispatchEvent(new Event('close'));},
+  remove(){this.isConnected=false;}};
+const document={activeElement:null,body:{append(node){node.isConnected=true;}},createElement:()=>dialog};
+const window={addEventListener(){},removeEventListener(){}};
 const checks=[], applies=[];
 let requestId;
-globalThis.confirm=()=>true;
+globalThis.confirm=()=>{throw Error('Unexpected browser confirmation');};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     requestId=JSON.parse(options.body).request_id;
@@ -3789,7 +3801,7 @@ const j=async(url,options)=>{
   }
   if(url.endsWith('/lxc/apply')){
     applies.push(JSON.parse(options.body));
-    return {ok:true,message:'Installing'};
+    return {ok:false,error:'Stopped after checking the apply request'};
   }
   if(url.includes('/update/releases'))return {items:[]};
   if(!requestId)return data;
@@ -3799,8 +3811,18 @@ const j=async(url,options)=>{
 """, """
 await click('#up-check');
 const offered=!$('#up-lxc-update').hidden;
-if(offered)await click('#up-lxc-update');
-return {checks, applies, offered};
+let prompt=null, cancelled=null;
+if(offered){
+  const first=click('#up-lxc-update');
+  prompt={title:heading.textContent,note:note.innerHTML,action:confirmButton.textContent};
+  cancel.onclick();
+  await first;
+  cancelled=applies.length===0&&!dialog.open;
+  const second=click('#up-lxc-update');
+  confirmButton.onclick();
+  await second;
+}
+return {checks, applies, offered, prompt, cancelled};
 """, _payload(
         returned_tag=returned_tag, reply=reply, lxc_channel_switch=True, worker_reserved=False,
         running_version="1.8.1b1", latest_version="1.8.2",
@@ -3809,6 +3831,11 @@ return {checks, applies, offered};
     ))
     assert result["checks"] == ["stable"]
     assert result["offered"] is (returned_tag == "v1.8.2")
+    assert result["prompt"] == ({
+        "title": "Update ROMarr?", "note": "Version 1.8.2<br>ROMarr will restart briefly.",
+        "action": "Update Now",
+    } if returned_tag == "v1.8.2" else None)
+    assert result["cancelled"] is (True if returned_tag == "v1.8.2" else None)
     assert result["applies"] == ([{
         "channel": "stable", "tag": returned_tag, "revision": "a" * 40,
         "receipt": "b" * 32, "confirm": True,
