@@ -750,8 +750,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
 .update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
 .update-comparison>div+div{border-left:1px solid var(--line)}
-.update-comparison>div>span{font-size:12px;line-height:1.25;color:var(--fg-2)}
-.update-comparison strong{min-width:0;font-size:16px;line-height:1.25}
+.update-comparison>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
+.update-comparison strong{min-width:0;font-size:14px;line-height:1.25}
 .update-comparison.has-build-dates{grid-template-columns:repeat(4,minmax(0,1fr))}
 .update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
 .update-comparison .update-build-clock{white-space:nowrap}
@@ -759,6 +759,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-newer{color:var(--warn)}
 .update-install time{display:inline-block}
 .card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
+#page p.help.update-install{font-size:12px}
 @media(max-width:370px){#page p.help.update-install{font-size:11px}}
 #page:has(>.update-overview){max-width:1200px}
 .update-installation-card{container-type:inline-size}
