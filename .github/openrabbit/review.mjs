@@ -83,14 +83,16 @@ export async function run({ mode, env, fetch, review }) {
     return response;
   }
 
-  async function isCurrent() {
+  async function getCurrentPull() {
     const pr = await (await api(pullUrl)).json();
-    return pr.state === 'open' && pr.draft === false && pr.head?.sha === head &&
+    const current = pr.state === 'open' && pr.draft === false && pr.head?.sha === head &&
       pr.head.repo?.full_name === repository && pr.base?.repo?.full_name === repository &&
       pr.base.ref === 'main';
+    return current ? pr : null;
   }
 
-  if (!await isCurrent()) return 'PR is closed, draft, out of scope, or superseded.';
+  const pull = await getCurrentPull();
+  if (!pull) return 'PR is closed, draft, out of scope, or superseded.';
   const recovered = env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
     env.GITHUB_REF === 'refs/heads/main' && env.OPENRABBIT_PROVIDER_RECOVERED === 'true';
 
@@ -147,7 +149,7 @@ export async function run({ mode, env, fetch, review }) {
         reply.writeHead(429).end();
         return;
       }
-      if (!await isCurrent()) {
+      if (!await getCurrentPull()) {
         outdated = true;
         reply.writeHead(409).end();
         return;
@@ -200,7 +202,7 @@ export async function run({ mode, env, fetch, review }) {
           console.warn(`OpenRabbit request ${requestNumber}, attempt ${attempt}: body read failed (HTTP ${response.status}, ${reason}, headers ${headersMs}ms, total ${Math.round(performance.now() - started)}ms).`);
           if (retryBudgeted && attempt === 1 && response.status === 200 &&
               (signal.aborted || socketClosed) && remaining() > replyReserveMs + retryTimeoutMs / 2 && !hold) {
-            if (!await isCurrent()) {
+            if (!await getCurrentPull()) {
               outdated = true;
               reply.writeHead(409).end();
               return;
@@ -266,7 +268,7 @@ export async function run({ mode, env, fetch, review }) {
           }
           return Response.json({ html_url: reviewUrl });
         }
-        if (!await isCurrent()) {
+        if (!await getCurrentPull()) {
           outdated = true;
           throw new Error('PR head changed before publishing the OpenRabbit review.');
         }
@@ -284,11 +286,16 @@ export async function run({ mode, env, fetch, review }) {
     return fetch(input, init);
   };
 
+  const size = [pull.changed_files, pull.additions, pull.deletions];
+  const smallDiff = size.every(count => Number.isSafeInteger(count) && count >= 0) &&
+    pull.changed_files <= 10 && pull.additions + pull.deletions <= 500;
+  const llmModel = smallDiff ? 'google/gemini-2.5-flash' : 'google/gemini-2.5-flash-lite';
+  console.log(`OpenRabbit model: ${llmModel} (${smallDiff ? 'small diff' : 'large or unknown diff'}).`);
   try {
     await review({
       owner: 'TenchiMisaki', repo: 'romarr', pullNumber: Number(number),
       githubToken: env.GITHUB_TOKEN, llmApiKey: 'loopback',
-      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: 'google/gemini-2.5-flash-lite',
+      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel,
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });
   } catch {
