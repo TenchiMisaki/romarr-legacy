@@ -4067,7 +4067,8 @@ const j=async url=>{
   throw Error('Check failed');
 };
 """, """
-const installed=()=>$('#up-version-comparison').innerHTML.split('</div>',1)[0];
+const comparison=()=>$('#up-version-comparison').innerHTML;
+const installed=()=>comparison().split('<p class="help update-install update-preview-checked">',2)[1];
 const before=installed();
 const browseOnly=$('#page').innerHTML.includes('id="up-channel-save" hidden disabled');
 await click('#up-check');
@@ -4083,14 +4084,14 @@ await RENDER.update();
 const reopened=installed();
 data.build.source_revision='c'.repeat(40);
 await RENDER.update();
-return {before,current,newer,failed,reopened,browseOnly,nextBuild:installed()};
+return {before,current,newer,failed,reopened,browseOnly,nextBuild:installed(),comparison:comparison()};
 """, _payload(
         build={"type": "development", "source_ref": "refs/pull/42/head",
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
     ))
     assert "Last checked · —" in result["before"]
     assert result["browseOnly"]
-    assert 'Development</strong><span class="update-preview-checked">Last checked · ' in result["current"]
+    assert '</div></div><p class="help update-install update-preview-checked">Last checked · ' in result["comparison"]
     assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
     assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
     assert result["failed"] == result["reopened"] == result["newer"]

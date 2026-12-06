@@ -10454,8 +10454,8 @@ RENDER.update=async()=>{
     view.previewCheck=record;
     try{sessionStorage.setItem(previewCheckStorageKey,JSON.stringify(record));}catch{}
   };
-  const comparisonCell=(title,value,valueClass='',detail='')=>'<div><span>'+esc(title)+'</span><strong'
-    +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong>'+detail+'</div>';
+  const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
+    +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
     if(typeof value!=='string')return '';
     const date=_parseUtc(value);
@@ -10727,8 +10727,7 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
-      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail,
-          '',previewBuild?'<span class="update-preview-checked">Last checked · '+(previewChecked||'—')+'</span>':'')
+      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
       +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :showDates?comparisonCell('Build type',esc(buildType))
@@ -10741,7 +10740,8 @@ RENDER.update=async()=>{
       +'</div>'
       +(previewBuild?'':'<p class="help update-install">'+esc(kind)
         +(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>')
-      +(lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
+      +(previewBuild?'<p class="help update-install update-preview-checked">Last checked · '+(previewChecked||'—')+'</p>'
+        :lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
     const installationMarkup='<section class="card update-installation-card"><h3>About this Installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
