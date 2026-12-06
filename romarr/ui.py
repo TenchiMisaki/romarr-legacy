@@ -826,7 +826,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-action-status:empty{display:none}
 .update-status-inline{display:flex;align-items:center;gap:6px}
 .update-status-inline p{margin:0}
-#up-lxc-retry-message{margin:8px 0 0;align-items:flex-start;color:var(--warn)}
+#up-lxc-retry-message{margin:8px 0 0;align-items:baseline;color:var(--warn)}
 .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-end}
 .update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
 .update-release-items li,.update-pr-checks li{margin:4px 0}
