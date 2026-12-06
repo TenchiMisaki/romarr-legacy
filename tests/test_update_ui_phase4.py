@@ -202,14 +202,15 @@ def test_latest_release_uses_local_date_order(locale, expected):
     assert f'<span class="update-release-date">· {expected}</span>' in html
 
 
+@pytest.mark.parametrize("running,installed", [("v1.20.0", "1.20"), ("v1.20.3", "1.20.3")])
 @pytest.mark.parametrize("latest,label", [("v1.21.0", "1.21"), ("1.21.2", "1.21.2")])
-def test_installed_stable_build_keeps_its_full_patch_version(latest, label):
-    """Distinguish the exact installed version from the latest release label."""
+def test_stable_builds_hide_only_zero_patch_versions(running, installed, latest, label):
+    """Omit .0 while retaining nonzero patches for reporting."""
     html = _update(_payload(
-        running_version="v1.20.0", latest_version=latest,
+        running_version=running, latest_version=latest,
         check_status={"state": "available", "channel": "stable"},
     ))["html"]
-    assert "<span>Installed build</span><strong>1.20.0</strong>" in html
+    assert f"<span>Installed build</span><strong>{installed}</strong>" in html
     assert f'<span>Latest release</span><strong class="update-newer">{label}</strong>' in html
 
 

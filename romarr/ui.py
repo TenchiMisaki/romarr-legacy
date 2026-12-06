@@ -10654,7 +10654,7 @@ RENDER.update=async()=>{
       ?pairedBuildDates(installedPreviewDate,previewTargetDate,build.source_revision,previewCheck.latest_revision)
       :[esc(installedPreviewDate.label),esc(previewTargetDate?.label||'—')];
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
-    const installed=showDates?installedDate.label:installedVersion.replace(/^v(?=\d)/i,'')||'—';
+    const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
     const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
       :!stale&&comparable&&release?displayStableVersion(release):'—';
     let installedDetail=esc(installed);
