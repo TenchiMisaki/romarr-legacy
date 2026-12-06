@@ -3610,57 +3610,35 @@ return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt
     assert result["prompt"] == f"Switch to {channel.title()}?\n\n{detail}\nROMarr will restart briefly."
 
 
-def test_save_and_check_preview_keeps_every_control_and_reports_official_release():
+def test_preview_browses_releases_without_changing_the_update_channel():
     result = _update_actions("""
-const calls=[];
-let channel='beta', checked=false, finishSave, finishCheck;
-const saved=new Promise(resolve=>{finishSave=resolve;});
-const check=new Promise(resolve=>{finishCheck=resolve;});
-const j=async (url, options)=>{
-    if(url==='/api/v1/config'){
-      channel=JSON.parse(options.body).update_channel;
-      calls.push('save:'+channel);
-      return saved;
-    }
-    if(url==='/api/v1/command'){
-      calls.push(JSON.parse(options.body).name);
-      checked=true;
-      return check;
-    }
-    return {...data,settings:{...data.settings, update_channel:channel},
-       check_status:checked?{state:'unknown',channel,reason:'pull_request_preview'}:data.check_status};
+const requests=[];
+const j=async (url,options)=>{
+  if(url==='/api/v1/update')return data;
+  requests.push([url,options?.method||'GET']);
+  return {items:[{tag:'v1.21.6',stage:'stable',published:'2026-12-06',
+    url:'https://github.com/BlizzHacker/romarr/releases/tag/v1.21.6'}]};
 };
 """, """
 $('#up-channel').value='stable';
-const pending=click('#up-channel-save');
-await new Promise(resolve=>setImmediate(resolve));
-const actions=['up-channel-save','up-releases','up-pr-inspect'];
-const present=()=>actions.every(id=>root.innerHTML.includes('id="'+id+'"'))
-  &&root.innerHTML.includes('id="up-plugin-panel"')
-  &&($('#up-plugin-panel').innerHTML??root.innerHTML).includes('id="up-plugins"');
-const saving=present();
-const savingCalls=[...calls];
-finishSave({ok:true});
-await new Promise(resolve=>setImmediate(resolve));
-const checking=present();
-const checkingCalls=[...calls];
-finishCheck({ok:true,state:'unknown',reason:'pull_request_preview',message:'v1.21.0 is available.'});
-await pending;
-return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHTML,saved:$('#up-channel-saved').innerHTML,
-  controls:[saving,checking,present()]};
+await click('#up-channel-save');
+await click('#up-releases');
+return {requests, saveHidden:root.innerHTML.includes('id="up-channel-save" hidden disabled'),
+  previewPresent:root.innerHTML.includes('id="up-pr-inspect"'),
+  pluginsPresent:root.innerHTML.includes('id="up-plugin-panel"'),
+  version:$('#up-release-list').innerHTML, message:$('#up-advanced-message').innerHTML};
 """, _payload(
         worker_reserved=False,
-        install={"kind":"git","can_apply":False},
-        settings={"update_channel":"beta"},
-        build={"type":"development","source_ref":"refs/pull/77/head",
-               "source_repository":"TenchiMisaki/romarr","source_revision":"a"*40},
-        plugins={"preview-demo-plugin":{"source":""}},
+        install={"kind": "git", "can_apply": False},
+        settings={"update_channel": "beta"},
+        build={"type": "development", "source_ref": "refs/pull/77/head",
+               "source_repository": "TenchiMisaki/romarr", "source_revision": "a"*40},
+        plugins={"preview-demo-plugin": {"source": ""}},
     ))
-    assert result["savingCalls"] == ["save:stable"]
-    assert result["checkingCalls"] == result["calls"] == ["save:stable", "UpdateCheck"]
-    assert "v1.21.0 is available." in result["result"]
-    assert "Channel saved" in result["saved"]
-    assert result["controls"] == [True, True, True]
+    assert result["requests"] == [["/api/v1/update/releases?channel=stable", "GET"]]
+    assert result["saveHidden"] and result["previewPresent"] and result["pluginsPresent"]
+    assert "1.21.6" in result["version"]
+    assert "is available" not in result["message"]
 
 
 def test_lxc_advanced_channel_browses_releases_without_saving_settings():
@@ -4079,6 +4057,8 @@ return {calls,heading:$('#up-update-heading').innerHTML,
 def test_preview_last_checked_tracks_success_for_the_installed_build(english_update_dates):
     result = _update_actions("""
 let now=Date.parse('2026-12-06T16:01:00Z'),count=0;
+const saved=new Map();
+const sessionStorage={getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)};
 Date.now=()=>now;
 const j=async url=>{
   if(url==='/api/v1/update')return data;
@@ -4089,6 +4069,7 @@ const j=async url=>{
 """, """
 const installed=()=>$('#up-version-comparison').innerHTML.split('</div>',1)[0];
 const before=installed();
+const browseOnly=$('#page').innerHTML.includes('id="up-channel-save" hidden disabled');
 await click('#up-check');
 const current=installed();
 now+=60000;
@@ -4097,21 +4078,23 @@ const newer=installed();
 now+=60000;
 await click('#up-check');
 const failed=installed();
+delete RENDER.update.view;
 await RENDER.update();
 const reopened=installed();
 data.build.source_revision='c'.repeat(40);
 await RENDER.update();
-return {before,current,newer,failed,reopened,nextBuild:installed()};
+return {before,current,newer,failed,reopened,browseOnly,nextBuild:installed()};
 """, _payload(
         build={"type": "development", "source_ref": "refs/pull/42/head",
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
     ))
-    assert "Last checked" not in result["before"]
+    assert "Last checked · —" in result["before"]
+    assert result["browseOnly"]
     assert 'Development</strong><span class="update-preview-checked">Last checked · ' in result["current"]
     assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
     assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
     assert result["failed"] == result["reopened"] == result["newer"]
-    assert "Last checked" not in result["nextBuild"]
+    assert "Last checked · —" in result["nextBuild"]
 
 
 def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
