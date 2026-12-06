@@ -289,7 +289,9 @@ export async function run({ mode, env, fetch, review }) {
   const size = [pull.changed_files, pull.additions, pull.deletions];
   const smallDiff = size.every(count => Number.isSafeInteger(count) && count >= 0) &&
     pull.changed_files <= 10 && pull.additions + pull.deletions <= 500;
-  const llmModel = smallDiff ? 'google/gemini-2.5-flash' : 'google/gemini-2.5-flash-lite';
+  const llmModel = smallDiff
+    ? 'nvidia/nemotron-3-ultra-550b-a55b:free'
+    : 'nvidia/nemotron-3.5-super-vl:free';
   console.log(`OpenRabbit model: ${llmModel} (${smallDiff ? 'small diff' : 'large or unknown diff'}).`);
   try {
     await review({
