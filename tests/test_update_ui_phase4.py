@@ -464,7 +464,7 @@ def test_update_page_escapes_identity_and_preserves_optional_sections():
         plugins={"<img>": {"source": "<script>", "ref": "main"}},
         update_log="<script>alert(1)</script>",
     ))["html"]
-    assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
+    assert "&lt;img src=x&gt;" not in html and "<img src=x>" not in html
     assert "&lt;script&gt;" in html and "<script>" not in html
     assert "ROM Hub Plugins" in html and "Last Self-Update Log" in html
     assert 'id="up-plugins">Check Now</button>' in html
@@ -745,6 +745,24 @@ def test_nightly_missing_metadata_does_not_make_release_current():
     assert 'id="update-heading">Updates</h2><p' not in html
     assert 'id="update-heading">Updates</h2>' in html
     assert "<strong>1.8.1</strong>" not in html
+
+
+@pytest.mark.parametrize("kind,label", [
+    ("docker", "Docker / Docker Compose"), ("windows", "Windows"), ("git", "Git checkout"),
+])
+def test_update_installation_line_only_shows_the_installation_type(kind, label):
+    html = _update(_payload(
+        running_version="1.21.0", install={"kind": kind},
+        check_status={"state": "current", "channel": "stable",
+                      "last_success_channel": "stable", "last_success_at": "2026-12-06T17:00:00Z"},
+        build={"type": "release", "source_ref": "refs/tags/v1.21.0",
+               "source_repository": "BlizzHacker/romarr", "source_revision": "a" * 40},
+    ))["html"]
+    install_line = f'<p class="help update-install">{label}</p>'
+    assert install_line in html
+    assert html.index('Last successful check · ') < html.index(install_line)
+    assert 'refs/tags/v1.21.0' not in html
+    assert '<span>Source revision</span>' in html
 
 
 def test_installed_channel_is_shown_and_other_releases_can_be_browsed():

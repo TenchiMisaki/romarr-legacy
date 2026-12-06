@@ -757,7 +757,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
-.card p.update-preview-checked{padding-inline-start:13px}
+.card p.update-preview-checked,.card p.update-last-success{padding-inline-start:13px}
 .update-preview-checked time{display:inline-block}
 .update-comparison .update-release-date{display:inline-block;max-width:100%;color:var(--fg-2)}
 @media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
@@ -10729,10 +10729,9 @@ RENDER.update=async()=>{
             (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':''))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
-      +(previewBuild?'':'<p class="help update-install">'+esc(kind)
-        +(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>')
       +(previewBuild?'<p class="help update-install update-preview-checked">Last checked · '+(previewChecked||'—')+'</p>'
-        :lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
+        :lastSuccess?'<p class="help update-install update-last-success">Last successful check · '+lastSuccess+'</p>':'')
+      +(previewBuild?'':'<p class="help update-install">'+esc(kind)+'</p>');
     const installationMarkup='<section class="card update-installation-card"><h3>About this Installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
