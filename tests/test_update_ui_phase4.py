@@ -4076,6 +4076,44 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert not result["apply"]
 
 
+def test_preview_last_checked_tracks_success_for_the_installed_build(english_update_dates):
+    result = _update_actions("""
+let now=Date.parse('2026-12-06T16:01:00Z'),count=0;
+Date.now=()=>now;
+const j=async url=>{
+  if(url==='/api/v1/update')return data;
+  if(++count===1)return {state:'current',installed_at:'2026-12-05T15:00:00Z'};
+  if(count===2)return {state:'available',latest_revision:'b'.repeat(40),latest_at:'2026-12-06T15:00:00Z'};
+  throw Error('Check failed');
+};
+""", """
+const installed=()=>$('#up-version-comparison').innerHTML.split('</div>',1)[0];
+const before=installed();
+await click('#up-check');
+const current=installed();
+now+=60000;
+await click('#up-check');
+const newer=installed();
+now+=60000;
+await click('#up-check');
+const failed=installed();
+await RENDER.update();
+const reopened=installed();
+data.build.source_revision='c'.repeat(40);
+await RENDER.update();
+return {before,current,newer,failed,reopened,nextBuild:installed()};
+""", _payload(
+        build={"type": "development", "source_ref": "refs/pull/42/head",
+               "source_repository": "Example/romarr", "source_revision": "a" * 40},
+    ))
+    assert "Last checked" not in result["before"]
+    assert 'Development</strong><span class="update-preview-checked">Last checked · ' in result["current"]
+    assert 'datetime="2026-12-06T16:01:00.000Z"' in result["current"]
+    assert 'datetime="2026-12-06T16:02:00.000Z"' in result["newer"]
+    assert result["failed"] == result["reopened"] == result["newer"]
+    assert "Last checked" not in result["nextBuild"]
+
+
 def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
     """Finish a plugin refresh once an overlapping preview check releases the controls."""
     result = _update_actions("""

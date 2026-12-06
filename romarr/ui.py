@@ -757,6 +757,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
+.update-preview-checked time{display:inline-block}
 .update-comparison .update-release-date{display:inline-block;max-width:100%;color:var(--fg-2)}
 @media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
@@ -10441,8 +10442,9 @@ RENDER.update=async()=>{
   const publicationDate=value=>publicationBuildDate(value).label;
   const releaseVersionDetail=(version,date)=>esc(version)
     +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
-  const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
-    +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
+  const previewIdentity=build=>JSON.stringify([build.source_repository,build.source_ref,build.source_revision]);
+  const comparisonCell=(title,value,valueClass='',detail='')=>'<div><span>'+esc(title)+'</span><strong'
+    +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong>'+detail+'</div>';
   const timeLabel=value=>{
     if(typeof value!=='string')return '';
     const date=_parseUtc(value);
@@ -10643,6 +10645,8 @@ RENDER.update=async()=>{
     const installedPreviewDate=buildDate(installedPreviewStamp.slice(0,10),installedPreviewStamp);
     const previewTarget=previewBuild&&latestPreview?.installed===build.source_revision?latestPreview:null;
     const newerPreview=previewTarget&&previewTarget.revision!==build.source_revision;
+    const previewChecked=previewBuild&&view.previewCheck?.identity===previewIdentity(build)
+      ?timeLabel(view.previewCheck.at):'';
     const previewDates=previewTarget&&previewTarget.revision===build.source_revision
       ?[esc(installedPreviewDate.label),esc(previewTarget.date.label)]
       :pairedBuildDates(installedPreviewDate,previewTarget?.date,build.source_revision,previewTarget?.revision);
@@ -10711,7 +10715,8 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
-      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
+      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail,
+          '',previewChecked?'<span class="update-preview-checked">Last checked · '+previewChecked+'</span>':'')
       +(previewBuild?comparisonCell('Installed Build Date',previewDates[0])
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :showDates?comparisonCell('Build type',esc(buildType))
@@ -11428,6 +11433,7 @@ RENDER.update=async()=>{
           :result.state==='available'&&validSha(result.latest_revision)
             ?{installed:build.source_revision,revision:result.latest_revision,
               date:buildDate(result.latest_date,result.latest_at)}:null;
+        if(latestPreview)view.previewCheck={identity:previewIdentity(build),at:new Date(Date.now()).toISOString()};
         const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
       }catch(error){
