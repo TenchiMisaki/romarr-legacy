@@ -15,12 +15,19 @@ SPEC = importlib.util.spec_from_file_location("ci_evidence", Path(__file__).reso
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
 HEAD, BASE = "a" * 40, "b" * 40
+LEGACY = "TenchiMisaki/romarr-legacy"
+
+
+def set_workflow_repository(monkeypatch, repository):
+    """Set both GitHub-provided components of the workflow identity."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", ci.TRUSTED_REPOSITORIES[repository])
 
 
 @pytest.fixture
 def args(tmp_path, monkeypatch):
     """Give every test independent raw and public evidence destinations."""
-    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+    set_workflow_repository(monkeypatch, ci.REPOSITORY)
     private = tmp_path / "private"
     private.mkdir()
     return SimpleNamespace(private=private, public=tmp_path / "public", root=tmp_path / "source",
@@ -127,9 +134,9 @@ def test_missing_runtime_is_environment_failure(args, monkeypatch):
 
 
 def test_official_base_identity_and_full_sha_are_required(monkeypatch):
-    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+    set_workflow_repository(monkeypatch, ci.REPOSITORY)
     data = dict(number=188, state="open", head=dict(sha=HEAD),
-                base=dict(sha=BASE, repo=dict(full_name="fork/romarr")))
+                base=dict(sha=BASE, repo=dict(full_name="fork/romarr", id=1314859463)))
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)
     data["base"]["repo"]["full_name"] = ci.REPOSITORY
@@ -143,7 +150,7 @@ def test_official_base_identity_and_full_sha_are_required(monkeypatch):
 @pytest.mark.parametrize("repository", sorted(ci.TRUSTED_REPOSITORIES))
 def test_metadata_api_retries_server_errors_only(monkeypatch, repository):
     """A successful retry still returns live metadata for source verification."""
-    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    set_workflow_repository(monkeypatch, repository)
     responses = iter((503, 502, 200))
     waits = []
 
@@ -166,7 +173,7 @@ def test_metadata_api_retries_server_errors_only(monkeypatch, repository):
 @pytest.mark.parametrize("repository", sorted(ci.TRUSTED_REPOSITORIES))
 def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry_after, waits, repository):
     """Respect rate limits and longer delays without hiding a persistent error."""
-    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    set_workflow_repository(monkeypatch, repository)
     delays = []
 
     def fetch(request, *, timeout):
@@ -255,17 +262,18 @@ def test_windows_desktop_workflow_sanitizes_native_proof_artifact():
 
 
 
-@pytest.mark.parametrize("repository", ["BlizzHacker/romarr", "TenchiMisaki/romarr"])
+@pytest.mark.parametrize("repository", sorted(ci.TRUSTED_REPOSITORIES))
 def test_trusted_repository_metadata_uses_actual_owner(monkeypatch, repository):
     """Fork workflows must resolve their own PR and branch, not upstream refs."""
-    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    set_workflow_repository(monkeypatch, repository)
     assert ci.source_repository() == repository
     observed = []
     def fetch(path):
         observed.append(path)
         if path.startswith("pulls/"):
             return {"number": 188, "state": "open", "head": {"sha": HEAD},
-                    "base": {"sha": BASE, "repo": {"full_name": repository}}}
+                    "base": {"sha": BASE, "repo": {
+                        "full_name": repository, "id": int(ci.TRUSTED_REPOSITORIES[repository])}}}
         return {"sha": HEAD}
     assert ci.live("188", "", fetch=fetch) == {"head": HEAD, "base": BASE}
     assert ci.live("", "refs/heads/main", fetch=fetch) == {"head": HEAD, "base": HEAD}
@@ -284,20 +292,38 @@ def test_trusted_repository_metadata_uses_actual_owner(monkeypatch, repository):
     assert ci.api("commits/main") == {}
 
 
-@pytest.mark.parametrize("repository", ["", "unknown/romarr", "BlizzHacker/romarr-other"])
-def test_untrusted_repository_rejected_before_metadata(monkeypatch, repository):
-    """Never silently fall back to upstream when workflow identity is absent or wrong."""
+@pytest.mark.parametrize(("repository", "repository_id"), [
+    ("", None),
+    ("unknown/romarr", "1450491734"),
+    ("BlizzHacker/romarr-other", "1314859463"),
+    ("BlizzHacker/romarr", "1450491734"),
+    (LEGACY, None),
+    (LEGACY, "1486459831"),
+    ("TenchiMisaki/romarr", "1450491734"),
+    ("TenchiMisaki/romarr", "1486459831"),
+])
+def test_untrusted_repository_rejected_before_metadata(monkeypatch, repository, repository_id):
+    """Reject missing, mismatched, and retired workflow identities before lookup."""
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    if repository_id is None:
+        monkeypatch.delenv("GITHUB_REPOSITORY_ID", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_REPOSITORY_ID", repository_id)
     with pytest.raises(ValueError, match="unexpected workflow repository"):
         ci.source_repository()
     with pytest.raises(ValueError, match="unexpected workflow repository"):
         ci.live("", "refs/heads/main", fetch=lambda _: {"sha": HEAD})
 
 
-def test_fork_pr_cannot_use_official_base_metadata(monkeypatch):
-    """A valid SHA from another repository must not pass provenance checks."""
-    monkeypatch.setenv("GITHUB_REPOSITORY", "TenchiMisaki/romarr")
+@pytest.mark.parametrize("repo", [
+    {"full_name": ci.REPOSITORY, "id": 1314859463},
+    {"full_name": LEGACY, "id": 1486459831},
+    {"full_name": LEGACY},
+])
+def test_fork_pr_cannot_use_mismatched_base_metadata(monkeypatch, repo):
+    """A valid SHA cannot substitute for the legacy base repository identity."""
+    set_workflow_repository(monkeypatch, LEGACY)
     data = {"number": 188, "state": "open", "head": {"sha": HEAD},
-            "base": {"sha": BASE, "repo": {"full_name": ci.REPOSITORY}}}
+            "base": {"sha": BASE, "repo": repo}}
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)

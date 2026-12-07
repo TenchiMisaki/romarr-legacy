@@ -25,15 +25,20 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
-TRUSTED_REPOSITORIES = frozenset((REPOSITORY, "TenchiMisaki/romarr"))
+TRUSTED_REPOSITORIES = {
+    REPOSITORY: "1314859463",
+    "TenchiMisaki/romarr-legacy": "1450491734",
+}
 
 
 def source_repository():
-    """Only use GitHub metadata for explicitly trusted workflow repositories."""
+    """Require the trusted workflow repository name and immutable GitHub ID."""
     value = os.environ.get("GITHUB_REPOSITORY", "")
-    if value not in TRUSTED_REPOSITORIES:
+    if TRUSTED_REPOSITORIES.get(value) != os.environ.get("GITHUB_REPOSITORY_ID", ""):
         raise SourcePinError("unexpected workflow repository")
     return value
+
+
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -96,13 +101,15 @@ def api(path):
 
 
 def live(pr, ref, fetch=api):
-    """Resolve official base identity and immutable PR head/base, or one ref."""
+    """Resolve the trusted repository's immutable PR head/base or one ref."""
     repository = source_repository()
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != repository
+        base_repo = data["base"]["repo"]
+        if (base_repo["full_name"] != repository
+                or str(base_repo.get("id")) != TRUSTED_REPOSITORIES[repository]
                 or data["number"] != int(pr) or data["state"] != "open"):
             raise ValueError("unexpected source identity")
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
