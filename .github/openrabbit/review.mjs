@@ -8,6 +8,8 @@ const repository = 'TenchiMisaki/romarr';
 const github = `https://api.github.com/repos/${repository}`;
 const openrouter = 'https://openrouter.ai/api/v1';
 const holdContext = 'openrabbit/openrouter-hold';
+const budgetContextPrefix = 'openrabbit/free-requests/';
+const freeReviewBudget = 45; // The remaining five of the default 50 are left for other clients.
 // PR #60 installed OpenRabbit. Its commit keeps the account-wide hold across pushes and PRs.
 const holdCommit = 'd4380ebbdd2e58d9b8682932da93dcc3b70afad7';
 const upstreamCooldownMs = 5 * 60_000;
@@ -57,6 +59,18 @@ export function holdReason(description, recovered, now = Date.now()) {
   return Number(until[1]) > now ? `until ${new Date(Number(until[1])).toISOString()}` : null;
 }
 
+function reviewPlan(pull) {
+  const { changed_files: files, additions, deletions } = pull;
+  const knownSize = [files, additions, deletions].every(count => Number.isSafeInteger(count) && count >= 0);
+  const lines = additions + deletions;
+  const small = knownSize && files <= 10 && lines <= 500;
+  // OpenRabbit uses multiple passes for large diffs and may request extra source for each pass.
+  const estimatedRequests = !knownSize ? 24 : small ? 4 : files <= 20 && lines <= 800 ? 8
+    : Math.min(freeReviewBudget, Math.max(16, Math.ceil(lines / 400) + 4, Math.ceil(files / 3) + 4));
+  const model = small ? 'nvidia/nemotron-3-ultra-550b-a55b:free' : 'nvidia/nemotron-3.5-super-vl:free';
+  return { estimatedRequests, model, small };
+}
+
 export async function run({ mode, env, fetch, review }) {
   const number = env.OPENRABBIT_PR;
   const head = env.OPENRABBIT_HEAD;
@@ -83,26 +97,30 @@ export async function run({ mode, env, fetch, review }) {
     return response;
   }
 
-  async function isCurrent() {
+  async function getCurrentPull() {
     const pr = await (await api(pullUrl)).json();
-    return pr.state === 'open' && pr.draft === false && pr.head?.sha === head &&
+    const current = pr.state === 'open' && pr.draft === false && pr.head?.sha === head &&
       pr.head.repo?.full_name === repository && pr.base?.repo?.full_name === repository &&
       pr.base.ref === 'main';
+    return current ? pr : null;
   }
 
-  if (!await isCurrent()) return 'PR is closed, draft, out of scope, or superseded.';
+  const pull = await getCurrentPull();
+  if (!pull) return 'PR is closed, draft, out of scope, or superseded.';
   const recovered = env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
     env.GITHUB_REF === 'refs/heads/main' && env.OPENRABBIT_PROVIDER_RECOVERED === 'true';
 
-  async function findInPages(url, select) {
+  async function findInPages(url, select, lastPage = () => false) {
     for (let page = 1; ; page += 1) {
       const response = await api(`${url}?per_page=100&page=${page}`);
-      const match = (await response.json()).find(select);
-      if (match || !response.headers.get('link')?.includes('rel="next"')) return match;
+      const entries = await response.json();
+      const match = entries.find(select);
+      if (match || lastPage(entries) || !response.headers.get('link')?.includes('rel="next"')) return match;
     }
   }
 
-  const status = await findInPages(`${github}/commits/${holdCommit}/statuses`, entry =>
+  const statusList = `${github}/commits/${holdCommit}/statuses`;
+  const status = await findInPages(statusList, entry =>
     entry.context === holdContext);
   const reason = holdReason(status?.description, recovered);
   if (reason) return `OpenRouter hold active: ${reason}.`;
@@ -114,6 +132,30 @@ export async function run({ mode, env, fetch, review }) {
   }
 
   if (await existingReview()) return `OpenRabbit already reviewed ${head}.`;
+  const plan = reviewPlan(pull);
+  const utcDay = () => new Date(Date.now()).toISOString().slice(0, 10);
+  let budget;
+  async function loadBudget() {
+    const day = utcDay();
+    if (budget?.day === day) return;
+    const context = budgetContextPrefix + day;
+    const latest = await findInPages(statusList, entry => entry.context === context,
+      entries => /^\d{4}-\d{2}-\d{2}T/.test(entries.at(-1)?.created_at ?? '') &&
+        entries.at(-1).created_at.slice(0, 10) < day);
+    if (latest && (latest.creator?.login !== 'github-actions[bot]' ||
+        latest.state !== 'success' || !/^used:\d{1,2}$/.test(latest.description ?? '') ||
+        Number(latest.description.slice(5)) > freeReviewBudget)) {
+      throw new Error('Invalid OpenRabbit free-request count.');
+    }
+    budget = { day, context, used: latest ? Number(latest.description.slice(5)) : 0 };
+  }
+
+  await loadBudget();
+  const remainingRequests = freeReviewBudget - budget.used;
+  console.log(`OpenRabbit free-request budget: ${remainingRequests} tracked requests left; review estimates ${plan.estimatedRequests}.`);
+  if (remainingRequests < plan.estimatedRequests) {
+    return `OpenRabbit deferred for the UTC daily budget: needs about ${plan.estimatedRequests} requests, ${remainingRequests} tracked requests left.`;
+  }
   if (mode === 'check') return null;
   if (mode !== 'review' || !env.OPENROUTER_API_KEY) throw new Error('Missing OpenRouter API key.');
 
@@ -128,6 +170,36 @@ export async function run({ mode, env, fetch, review }) {
 
   let hold;
   let persisted = false;
+  let quotaExhausted = false;
+  let quotaWriteFailed = false;
+  let debitQueue = Promise.resolve();
+
+  function debitFreeRequest() {
+    // Workflow jobs share one concurrency group. Serialize debits within a job as well.
+    const debit = debitQueue.then(async () => {
+      if (quotaWriteFailed) throw new Error('OpenRabbit free-request count could not be saved.');
+      await loadBudget();
+      if (budget.used >= freeReviewBudget) return false;
+      const used = budget.used + 1;
+      try {
+        const description = `used:${used}`;
+        const saved = await (await api(`${github}/statuses/${holdCommit}`, {
+          state: 'success', context: budget.context, description,
+        })).json();
+        if (saved.context !== budget.context || saved.description !== description ||
+            saved.state !== 'success' || saved.creator?.login !== 'github-actions[bot]') {
+          throw new Error('OpenRabbit free-request acknowledgement did not match.');
+        }
+      } catch (error) {
+        quotaWriteFailed = true;
+        throw error;
+      }
+      budget.used = used;
+      return true;
+    });
+    debitQueue = debit.catch(() => {});
+    return debit;
+  }
   let reviewUrl;
   let outdated = false;
   let duplicate = false;
@@ -143,11 +215,11 @@ export async function run({ mode, env, fetch, review }) {
       return;
     }
     try {
-      if (hold) {
+      if (hold || quotaExhausted) {
         reply.writeHead(429).end();
         return;
       }
-      if (!await isCurrent()) {
+      if (!await getCurrentPull()) {
         outdated = true;
         reply.writeHead(409).end();
         return;
@@ -177,6 +249,11 @@ export async function run({ mode, env, fetch, review }) {
         const timeout = attempt === 2 ? Math.min(retryTimeoutMs, available - replyReserveMs)
           : retryBudgeted ? Math.min(relayBudgetMs - retryTimeoutMs - replyReserveMs, available - replyReserveMs)
             : Math.min(relayBudgetMs, jobDeadline ? available - replyReserveMs : relayBudgetMs);
+        if (!await debitFreeRequest()) {
+          quotaExhausted = true;
+          reply.writeHead(429).end();
+          return;
+        }
         const signal = AbortSignal.timeout(timeout);
         const response = await fetch(`${openrouter}/chat/completions`, {
           method: 'POST',
@@ -200,7 +277,7 @@ export async function run({ mode, env, fetch, review }) {
           console.warn(`OpenRabbit request ${requestNumber}, attempt ${attempt}: body read failed (HTTP ${response.status}, ${reason}, headers ${headersMs}ms, total ${Math.round(performance.now() - started)}ms).`);
           if (retryBudgeted && attempt === 1 && response.status === 200 &&
               (signal.aborted || socketClosed) && remaining() > replyReserveMs + retryTimeoutMs / 2 && !hold) {
-            if (!await isCurrent()) {
+            if (!await getCurrentPull()) {
               outdated = true;
               reply.writeHead(409).end();
               return;
@@ -266,7 +343,10 @@ export async function run({ mode, env, fetch, review }) {
           }
           return Response.json({ html_url: reviewUrl });
         }
-        if (!await isCurrent()) {
+        if (hold || quotaExhausted || quotaWriteFailed) {
+          throw new Error('OpenRabbit stopped before the review could be completed.');
+        }
+        if (!await getCurrentPull()) {
           outdated = true;
           throw new Error('PR head changed before publishing the OpenRabbit review.');
         }
@@ -284,21 +364,26 @@ export async function run({ mode, env, fetch, review }) {
     return fetch(input, init);
   };
 
+  console.log(`OpenRabbit model: ${plan.model} (${plan.small ? 'small diff' : 'large or unknown diff'}).`);
   try {
     await review({
       owner: 'TenchiMisaki', repo: 'romarr', pullNumber: Number(number),
       githubToken: env.GITHUB_TOKEN, llmApiKey: 'loopback',
-      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: 'openrouter/free',
+      llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: plan.model,
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });
   } catch {
-    if (!hold && !outdated) throw new Error('OpenRabbit review failed. No automatic review rerun.');
+    if (!hold && !outdated && !quotaExhausted && !quotaWriteFailed) {
+      throw new Error('OpenRabbit review failed. No automatic review rerun.');
+    }
   } finally {
     globalThis.fetch = originalFetch;
     relay.close();
     console.log(`OpenRabbit provider requests: ${requestCount}; request retries: ${retryCount}.`);
   }
 
+  if (quotaWriteFailed) throw new Error('OpenRabbit free-request count could not be saved.');
+  if (quotaExhausted) return 'OpenRabbit deferred: tracked UTC daily request budget exhausted before review publication.';
   if (hold && !persisted) throw new Error('OpenRouter limited the review, but hold verification failed.');
   if (hold) return `OpenRouter hold recorded: ${holdReason(hold, false) ?? 'reset reached'}.`;
   if (outdated) return 'PR head changed during review.';
