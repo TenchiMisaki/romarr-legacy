@@ -14,8 +14,6 @@ arch:
   - armv7
 image: ghcr.io/blizzhacker/romarr
 init: false
-environment:
-  ROMARR_INSTALL_METHOD: "homeassistant"
 ports:
   6868/tcp: 6868
 ports_description:

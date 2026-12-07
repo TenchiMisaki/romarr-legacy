@@ -57,7 +57,7 @@ start() {
     # docker start never applies new mounts or environment, so the existing
     # container is reused only when the image and every setting match the
     # fingerprint it was created with. Anything edited gets a new container.
-    spec=$(printf '%s|' "$IMAGE" "asustor-apk" "$CFG_PUID" "$CFG_PGID" "$CFG_TZ" "$CFG_ROMARR_CONFIG" \
+    spec=$(printf '%s|' "$IMAGE" "$CFG_PUID" "$CFG_PGID" "$CFG_TZ" "$CFG_ROMARR_CONFIG" \
         "$CFG_ROMARR_ROMS" "$CFG_ROMARR_DOWNLOADS" "$CFG_ROMARR_HOST_PORT" | cksum | cut -d' ' -f1)
     if [ -n "$existing" ] && [ "$("$DOCKER" inspect -f '{{index .Config.Labels "org.romarr.spec"}}' "$existing" 2>/dev/null)" = "$spec" ]; then
         "$DOCKER" start "$existing" >/dev/null && return 0
@@ -73,7 +73,7 @@ start() {
         --label "org.romarr.package=asustor" --label "org.romarr.spec=$spec" \
         -p "${CFG_ROMARR_HOST_PORT}:6868" \
         -e PUID="$CFG_PUID" -e PGID="$CFG_PGID" -e UMASK=002 \
-        -e TZ="$CFG_TZ" -e LIBRARY_PATH=/roms -e ROMARR_INSTALL_METHOD=asustor-apk \
+        -e TZ="$CFG_TZ" -e LIBRARY_PATH=/roms \
         -v "${CFG_ROMARR_CONFIG}:/config" \
         -v "${CFG_ROMARR_ROMS}:/roms" \
         -v "${CFG_ROMARR_DOWNLOADS}:${CFG_ROMARR_DOWNLOADS}" \

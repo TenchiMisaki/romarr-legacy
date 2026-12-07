@@ -1,4 +1,4 @@
-"""Bounded REST metadata transport for GitHub and public HTTPS reads."""
+"""Shared REST metadata transport for GitHub reads."""
 
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -49,11 +49,10 @@ _LOG = logging.getLogger(__name__)
 class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
-    def __init__(self, reason="request_failed", message=None, *, status_code=None):
+    def __init__(self, reason="request_failed", message=None):
         super().__init__(message or ("GitHub denied the update check (HTTP 403)"
                                     if reason == "request_denied" else "Update check failed"))
         self.reason = reason
-        self.status_code = status_code
 
 
 class GitHubMetadataRateLimited(GitHubMetadataError):
@@ -63,9 +62,8 @@ class GitHubMetadataRateLimited(GitHubMetadataError):
 
     def __init__(self, retry_after):
         self.retry_after = max(1, math.ceil(retry_after))
-        wait = (f"{self.retry_after} sec" if self.retry_after < 60
-                else f"{math.ceil(self.retry_after / 60)} min")
-        super().__init__("rate_limited", f"GitHub rate limit · Retry in {wait}")
+        super().__init__("rate_limited",
+                         f"{self.status_message} Try again in {self.retry_after} seconds.")
 
 
 class GitHubMetadataBusy(ValueError):
@@ -90,7 +88,7 @@ def _github_failure(url, reason, response=None):
         rate_field("X-RateLimit-Remaining"), rate_field("X-RateLimit-Reset"),
         rate_field("Retry-After"),
     )
-    return GitHubMetadataError(reason, status_code=getattr(response, "status_code", None))
+    return GitHubMetadataError(reason)
 
 
 def _observe_rate_limit(response, key, *, secondary=False):
@@ -367,7 +365,7 @@ def _resolve_before(host, port, deadline):
     return future.result(timeout=max(0, deadline - time.monotonic()))
 
 
-class _DeadlineAdapter(requests.adapters.HTTPAdapter):
+class _AndroidDeadlineAdapter(requests.adapters.HTTPAdapter):
     """Keep the normal HTTPS stack and interrupt it at an absolute deadline."""
 
     def __init__(self, deadline):
@@ -450,29 +448,10 @@ class _DeadlineAdapter(requests.adapters.HTTPAdapter):
             self.sockets.clear()
 
 
-def read_public_https_json(url, *, params, deadline):
-    """Read a bounded HTTPS JSON response without ambient credentials or redirects."""
-    target = urlsplit(url)
-    if target.scheme != "https" or not target.hostname or target.username is not None:
-        raise ValueError("Invalid public metadata URL")
-    try:
-        with _MetadataSession() as session:
-            session.trust_env = False
-            session.mount("https://", _DeadlineAdapter(deadline))
-            with session.get(url, params=params, timeout=_remaining(url, deadline),
-                             headers={"Accept-Encoding": "identity"}, stream=True,
-                             allow_redirects=False) as response:
-                if response.status_code != 200:
-                    raise ValueError("Could not read public metadata")
-                return json.loads(_read_body(url, response, deadline))
-    except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
-        raise ValueError("Could not read public metadata") from exc
-
-
 def _embedded_response(url, deadline, headers, validator):
     """Read metadata without starting a Python process on Android."""
     with _MetadataSession() as session:
-        session.mount("https://", _DeadlineAdapter(deadline))
+        session.mount("https://", _AndroidDeadlineAdapter(deadline))
         with _open_response(session, url, deadline, headers, validator) as response:
             observation = _ANDROID_OBSERVATION.get()
             if observation is not None:
