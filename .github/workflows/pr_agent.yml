@@ -24,7 +24,7 @@ permissions: {}
 jobs:
   review:
     if: >-
-      github.repository == 'TenchiMisaki/romarr' &&
+      github.repository_id == '1450491734' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.base.repo.full_name == github.repository &&

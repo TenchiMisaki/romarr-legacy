@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   smoke:
-    if: github.repository == 'TenchiMisaki/romarr'
+    if: github.repository_id == '1450491734'
     name: Docker candidate smoke (${{ matrix.edition }})
     runs-on: ubuntu-latest
     timeout-minutes: 30

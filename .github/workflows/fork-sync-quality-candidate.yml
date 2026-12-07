@@ -10,7 +10,7 @@ permissions:
 jobs:
   selection:
     name: Verify candidate and select required checks
-    if: github.repository == 'TenchiMisaki/romarr'
+    if: github.repository_id == '1450491734'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
