@@ -10,6 +10,14 @@ const reviewApiUrl = `https://api.github.com/repos/${repository}/pulls/77/review
 const reviewUrl = `https://github.com/${repository}/pull/77#pullrequestreview-1`;
 const marker = '<!-- romarr-openrabbit-review:v1 -->\n';
 const context = 'openrabbit/openrouter-hold';
+const budgetContext = day => `openrabbit/free-requests/${day}`;
+const today = () => new Date(Date.now()).toISOString().slice(0, 10);
+const budgetStatus = (used, day = today()) => ({
+  context: budgetContext(day), state: 'success', description: `used:${used}`,
+  creator: { login: 'github-actions[bot]' },
+});
+const smallChange = { changed_files: 2, additions: 20, deletions: 4 };
+const largeChange = { changed_files: 41, additions: 6134, deletions: 853 };
 
 test('the recorded daily quota uses the millisecond epoch in provider metadata', () => {
   const body = { error: { code: 429, metadata: {
@@ -36,7 +44,7 @@ test('honor the later deadline and require confirmation if no reset is provided'
 
 function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 }) {
   const fork = { full_name: repository };
-  const state = { hold: null, providerCalls: 0, published: [], wait: false, latest: head };
+  const state = { hold: null, providerCalls: 0, published: [], budget: [], wait: false, latest: head };
   const env = {
     GITHUB_REPOSITORY: repository, OPENRABBIT_PR: '77', OPENRABBIT_HEAD: head,
     GITHUB_RUN_ID: '1', GITHUB_TOKEN: 'fixture', OPENROUTER_API_KEY: 'fixture',
@@ -79,11 +87,20 @@ function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 
       }) : Response.json({ choices: [] });
     }
     if (pathname.includes('/statuses/') && request.method === 'POST') {
-      state.hold = await request.json();
-      return Response.json(state.hold);
+      const status = await request.json();
+      if (status.context === context) {
+        state.hold = status;
+      } else {
+        assert.match(status.context, /^openrabbit\/free-requests\/\d{4}-\d{2}-\d{2}$/);
+        if (state.budgetWriteFails) return new Response(null, { status: 503 });
+        const saved = { ...status, creator: { login: 'github-actions[bot]' } };
+        state.budget.unshift(saved);
+        return Response.json(state.invalidBudgetReceipt ? status : saved);
+      }
+      return Response.json(status);
     }
     if (pathname.endsWith('/statuses')) {
-      return Response.json(state.hold ? [state.hold] : []);
+      return Response.json(state.hold ? [state.hold, ...state.budget] : state.budget);
     }
     if (pathname.endsWith('/reviews')) {
       if (request.method === 'POST') {
@@ -100,11 +117,13 @@ function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 
     });
   }
   async function review({ llmApiUrl, llmModel }) {
-    const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
-      method: 'POST', body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
-    });
-    state.relayStatus = response.status;
-    if (!response.ok) throw new Error('Review provider returned an error.');
+    for (let attempt = 0; attempt < (state.requestedCalls ?? 1); attempt++) {
+      const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
+        method: 'POST', body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
+      });
+      state.relayStatus = response.status;
+      if (!response.ok && !state.tryPartialReview) throw new Error('Review provider returned an error.');
+    }
     if (state.reviewArrivesBeforePost) state.published.push({
       commit_id: head, state: 'COMMENTED', body: marker + 'Other review',
       user: { login: 'github-actions[bot]' }, html_url: reviewUrl,
@@ -135,6 +154,63 @@ test('model selection follows PR size and uses a free large-diff model when size
       assert.equal(JSON.parse(state.payloads[0]).model, model);
     });
   }
+});
+
+test('the same remaining allowance admits a small review and defers a large one', async () => {
+  const small = fixture(smallChange);
+  small.state.budget = [budgetStatus(36)];
+  assert.equal(await small.invoke('check'), null);
+  assert.equal(small.state.providerCalls, 0);
+  assert.match(await small.invoke(), /OpenRabbit reviewed/);
+  assert.equal(small.state.budget[0].description, 'used:37');
+
+  const large = fixture(largeChange);
+  large.state.budget = [budgetStatus(36)];
+  assert.match(await large.invoke('check'), /needs about 22 requests, 9 tracked requests left/);
+  assert.match(await large.invoke(), /deferred for the UTC daily budget/);
+  assert.equal(large.state.providerCalls, 0);
+  assert.equal(large.state.budget.length, 1);
+  assert.deepEqual(large.state.published, []);
+});
+
+test('the request ceiling blocks over-budget calls and partial review publication', async () => {
+  const { state, invoke } = fixture(smallChange);
+  state.budget = [budgetStatus(41)];
+  state.requestedCalls = 5;
+  state.tryPartialReview = true;
+  assert.match(await invoke(), /budget exhausted before review publication/);
+  assert.equal(state.providerCalls, 4);
+  assert.equal(state.relayStatus, 429);
+  assert.equal(state.budget[0].description, 'used:45');
+  assert.deepEqual(state.published, []);
+});
+
+test('quota accounting starts over on the next UTC day', async () => {
+  const { state, invoke } = fixture(smallChange);
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  state.budget = [budgetStatus(45, yesterday)];
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.budget[0].context, budgetContext(today()));
+  assert.equal(state.budget[0].description, 'used:1');
+});
+
+test('untrusted or unwritable counts stop before spending quota', async () => {
+  const invalid = fixture(smallChange);
+  invalid.state.budget = [{ ...budgetStatus(1), creator: { login: 'another-user' } }];
+  await assert.rejects(invalid.invoke(), /Invalid OpenRabbit free-request count/);
+  assert.equal(invalid.state.providerCalls, 0);
+
+  const unavailable = fixture(smallChange);
+  unavailable.state.budgetWriteFails = true;
+  await assert.rejects(unavailable.invoke(), /free-request count could not be saved/);
+  assert.equal(unavailable.state.providerCalls, 0);
+  assert.deepEqual(unavailable.state.published, []);
+
+  const unconfirmed = fixture(smallChange);
+  unconfirmed.state.invalidBudgetReceipt = true;
+  await assert.rejects(unconfirmed.invoke(), /free-request count could not be saved/);
+  assert.equal(unconfirmed.state.providerCalls, 0);
+  assert.equal(unconfirmed.state.budget[0].description, 'used:1');
 });
 
 test('one 429 creates a shared hold and later PRs never reach the provider', async () => {
@@ -294,6 +370,7 @@ test('one stalled HTTP 200 body retries the same model request and posts only on
       assert.equal(state.providerCalls, 2);
       const request = JSON.stringify({ model, messages: [] });
       assert.deepEqual(state.payloads, [request, request]);
+      assert.equal(state.budget[0].description, 'used:2');
       assert.equal(state.published.length, 1);
       assert.equal(state.hold, null);
     });
