@@ -18,6 +18,10 @@ RUN apk add --no-cache npm
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
+# Keep the build-stage installer and its vendored HTTP and MessagePack libraries current.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+ | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
+
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 

@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -171,23 +172,39 @@ def test_the_environment_wins(home, bundled):
     _registry.Registry(home).set_config(cp.SLUG, {"url": "http://plugin:8080"})
 
     url, key, source = cp.connection(
-        {"COMPRESSATORIUM_URL": "http://env:8080", "COMPRESSATORIUM_API_KEY": "k"},
+        {"COMPRESSATORIUM_URL": "https://env:8443", "COMPRESSATORIUM_API_KEY": "k"},
         home=home)
 
-    assert (url, key, source) == ("http://env:8080", "k", "env")
+    assert (url, key, source) == ("https://env:8443", "k", "env")
+
+
+def test_http_environment_withholds_its_api_key(home, bundled):
+    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+
+    assert cp.connection(
+        {"COMPRESSATORIUM_URL": "http://env:8080", "COMPRESSATORIUM_API_KEY": "secret"},
+        home=home) == ("http://env:8080", "", "env")
 
 
 def test_the_plugin_supplies_url_and_secret_key(home, bundled):
     cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
-    _registry.Registry(home).set_config(cp.SLUG, {"url": "http://comp:8080"})
+    _registry.Registry(home).set_config(cp.SLUG, {"url": "https://comp:8443"})
     _secrets.open_store(home).set(cp.SLUG, "api_key", "s3cret")
 
-    assert cp.connection({}, home=home) == ("http://comp:8080", "s3cret", "plugin")
+    assert cp.connection({}, home=home) == ("https://comp:8443", "s3cret", "plugin")
 
     status = cp.status({}, home=home)
     assert status["configured"] and status["api_key_set"] and status["plugin_enabled"]
     assert "s3cret" not in json.dumps(status)
     assert "pacnpal" in status["credit"]
+
+
+def test_legacy_http_plugin_key_is_withheld(home, bundled):
+    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+    _registry.Registry(home).set_config(cp.SLUG, {"url": "http://comp:8080"})
+    _secrets.open_store(home).set(cp.SLUG, "api_key", "legacy-secret")
+
+    assert cp.connection({}, home=home) == ("http://comp:8080", "", "plugin")
 
 
 def test_a_disabled_or_unset_plugin_configures_nothing(home, bundled):
@@ -207,21 +224,77 @@ def test_a_disabled_or_unset_plugin_configures_nothing(home, bundled):
 def test_configure_saves_url_and_keeps_the_key_out_of_state(home, bundled):
     cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
 
-    assert cp.configure(url="http://comp:8080/", api_key="s3cret", home=home) == {"ok": True}
+    assert cp.configure(url="https://comp:8443/", api_key="s3cret", home=home) == {"ok": True}
 
-    assert cp.connection({}, home=home) == ("http://comp:8080", "s3cret", "plugin")
+    assert cp.connection({}, home=home) == ("https://comp:8443", "s3cret", "plugin")
     assert "s3cret" not in (home / "state.json").read_text()
 
 
 def test_configure_replaces_the_key_without_touching_the_url(home, bundled):
     cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
-    cp.configure(url="http://comp:8080", api_key="old", home=home)
+    cp.configure(url="https://comp:8443", api_key="old", home=home)
 
     cp.configure(api_key="new", home=home)
-    assert cp.connection({}, home=home) == ("http://comp:8080", "new", "plugin")
+    assert cp.connection({}, home=home) == ("https://comp:8443", "new", "plugin")
 
     cp.configure(clear_api_key=True, home=home)
-    assert cp.connection({}, home=home) == ("http://comp:8080", "", "plugin")
+    assert cp.connection({}, home=home) == ("https://comp:8443", "", "plugin")
+
+
+def test_overlapping_configuration_saves_cannot_pair_a_key_with_the_wrong_origin(
+        home, bundled, monkeypatch):
+    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+    cp.configure(url="https://a:8443", api_key="key-a", home=home)
+    real_registry = _registry.Registry
+    first_read = threading.Event()
+    release_first = threading.Event()
+    second_read = threading.Event()
+    results = {}
+
+    class GatedRegistry(real_registry):
+        def get(self, slug):
+            plugin = super().get(slug)
+            if threading.current_thread().name == "key-only-save":
+                first_read.set()
+                assert release_first.wait(5)
+            elif threading.current_thread().name == "origin-save":
+                second_read.set()
+            return plugin
+
+    monkeypatch.setattr(_registry, "Registry", GatedRegistry)
+    first = threading.Thread(
+        name="key-only-save",
+        target=lambda: results.update(first=cp.configure(
+            api_key="key-a-new", home=home)))
+    second = threading.Thread(
+        name="origin-save",
+        target=lambda: results.update(second=cp.configure(
+            url="https://b:9443", api_key="key-b", home=home)))
+    first.start()
+    assert first_read.wait(5)
+    second.start()
+    # With the configuration lock held before Registry.get, the second reader
+    # cannot observe a stale plugin snapshot while the first save is paused.
+    if second_read.wait(0.1):
+        assert release_first.wait(0.01) is False
+    release_first.set()
+    first.join(5)
+    second.join(5)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert results["first"]["ok"] and results["second"]["ok"]
+    assert cp.connection({}, home=home) == ("https://b:9443", "key-b", "plugin")
+
+
+def test_configure_clears_a_key_when_the_service_origin_changes(home, bundled):
+    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+    cp.configure(url="https://comp:8443", api_key="old-origin-key", home=home)
+
+    assert cp.configure(url="https://other:9443", home=home) == {"ok": True}
+    assert cp.connection({}, home=home) == ("https://other:9443", "", "plugin")
+
+    assert cp.configure(url="https://other:9443/api", api_key="new-key", home=home) == {"ok": True}
+    assert cp.connection({}, home=home) == ("https://other:9443/api", "new-key", "plugin")
 
 
 @pytest.mark.parametrize("url, why", [
@@ -236,6 +309,15 @@ def test_configure_refuses_a_url_it_cannot_use(home, bundled, url, why):
     result = cp.configure(url=url, home=home)
 
     assert not result["ok"] and why in result["error"]
+    assert cp.connection({}, home=home) == ("", "", "")
+
+
+def test_configure_refuses_to_save_a_key_for_http(home, bundled):
+    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+
+    result = cp.configure(url="http://comp:8080", api_key="secret", home=home)
+
+    assert not result["ok"] and "require an https://" in result["error"]
     assert cp.connection({}, home=home) == ("", "", "")
 
 
@@ -300,32 +382,32 @@ class _FailingStore:
 
 def test_a_failed_key_save_keeps_the_previous_address(home, bundled, monkeypatch):
     cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
-    cp.configure(url="http://a:8080", api_key="key-a", home=home)
+    cp.configure(url="https://a:8443", api_key="key-a", home=home)
     real_open = _secrets.open_store
     monkeypatch.setattr(_secrets, "open_store", lambda h: _FailingStore(real_open(h), {"set"}))
 
-    result = cp.configure(url="http://b:8080", api_key="key-b", home=home)
+    result = cp.configure(url="https://b:8443", api_key="key-b", home=home)
 
     assert not result["ok"]
     monkeypatch.setattr(_secrets, "open_store", real_open)
-    assert cp.connection({}, home=home) == ("http://a:8080", "key-a", "plugin")
+    assert cp.connection({}, home=home) == ("https://a:8443", "key-a", "plugin")
 
 
 def test_a_failed_address_save_restores_the_previous_key(home, bundled, monkeypatch):
     cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
-    cp.configure(url="http://a:8080", api_key="key-a", home=home)
+    cp.configure(url="https://a:8443", api_key="key-a", home=home)
 
     def broken(self, slug, config):
         raise OSError("state.json is read-only")
 
     monkeypatch.setattr(_registry.Registry, "set_config", broken)
-    result = cp.configure(url="http://b:8080", api_key="key-b", home=home)
+    result = cp.configure(url="https://b:8443", api_key="key-b", home=home)
 
     assert not result["ok"]
     monkeypatch.undo()
     monkeypatch.setattr(hub, "available", lambda: True)
     monkeypatch.setenv("ROM_HUB_SECRET_STORE", "file")
-    assert cp.connection({}, home=home) == ("http://a:8080", "key-a", "plugin")
+    assert cp.connection({}, home=home) == ("https://a:8443", "key-a", "plugin")
 
 
 def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(home, bundled):

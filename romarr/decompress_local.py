@@ -175,6 +175,7 @@ def _place_all(names: list[str], staging: Path, root: Path, stem: str) -> list[s
     folder = root / stem
     folder.mkdir()  # FileExistsError when it is already there: nothing reused
     placed: list[Path] = []
+    owned: dict[Path, tuple[int, int, int, int, int]] = {}
     made: list[Path] = [folder]
     try:
         for name in names:
@@ -184,7 +185,15 @@ def _place_all(names: list[str], staging: Path, root: Path, stem: str) -> list[s
                 if not directory.exists():
                     directory.mkdir()
                     made.append(directory)
-            _place(staging / name, target)
+            staged_path = staging / name
+            staged_stat = staged_path.lstat()
+            staged_identity = (staged_stat.st_dev, staged_stat.st_ino)
+            _place(staged_path, target)
+            published = target.lstat()
+            if (published.st_dev, published.st_ino) != staged_identity:
+                raise OSError(f"published member identity changed: {target.name}")
+            owned[target] = (published.st_dev, published.st_ino, published.st_size,
+                             published.st_mtime_ns, published.st_ctime_ns)
             placed.append(target)
     except BaseException:
         # Undo only what this run put there: its own files, then its own
@@ -192,7 +201,11 @@ def _place_all(names: list[str], staging: Path, root: Path, stem: str) -> list[s
         # folder appeared stays, and so do the folders holding it.
         for path in reversed(placed):
             try:
-                path.unlink()
+                st = path.lstat()
+                current = (st.st_dev, st.st_ino, st.st_size,
+                           st.st_mtime_ns, st.st_ctime_ns)
+                if current == owned.get(path):
+                    path.unlink()
             except OSError:
                 pass
         for directory in reversed(made):

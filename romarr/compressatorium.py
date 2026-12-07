@@ -59,6 +59,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -331,6 +332,9 @@ class CompressatoriumClient:
 
     def _headers(self) -> dict[str, str]:
         if self._config.api_key:
+            if urlsplit(self._config.base_url).scheme.casefold() != "https":
+                log.warning("Compressatorium API key withheld because its URL is not HTTPS")
+                return {}
             return {"Authorization": f"Bearer {self._config.api_key}"}
         return {}
 

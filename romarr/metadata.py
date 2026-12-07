@@ -592,12 +592,16 @@ class Metadata:
         asked to name a game, only to fill in a missing cover afterwards.
         """
         term, how = lookup_key(verification, filename)
-        if not term:
-            return GameInfo()
         context = lookup_context(verification, filename, platform)
+        if not term:
+            term = next((context[key] for key in ("sha1", "md5", "crc")
+                         if context.get(key)), "")
+            if not term:
+                return GameInfo()
+            how = "hash"
 
         for cfg, spec in self._enabled():
-            if spec.get("artwork"):
+            if spec.get("artwork") or (how == "hash" and not spec.get("context")):
                 continue
             info = self._ask(spec, cfg, term, context)
             if info.found:

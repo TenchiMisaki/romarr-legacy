@@ -6,7 +6,7 @@ cue/bins, multi-disc sets -- is extracted by ROMarr itself, and must run even
 with no service configured. These tests pin that split, the CHD and tool-list
 refinements of what goes to the service, and the local engine's promises:
 nothing overwritten, nothing half-written under a final name, clutter left
-behind, every RAR volume deleted only when the set verified.
+behind, and multi-volume RAR originals restored together when cleanup fails.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from romarr import decompress, decompress_local, library
+from romarr.compressatorium import JobResult
 from romarr.dat import Dat, DatIndex, Game, Rom, hash_bytes
 from tests.test_decompress import FakeClient
 
@@ -233,6 +234,52 @@ def test_a_member_escaping_the_archive_is_not_written(tmp_path):
     assert (tmp_path / "Game (USA).iso").exists()
 
 
+def test_service_cue_output_includes_tracks_published_by_the_same_job(tmp_path):
+    output = tmp_path / "job-output"
+    output.mkdir()
+    cue = output / "Game.cue"
+    (output / "Track 01.bin").write_bytes(DISC_1)
+    (output / "Track 02.bin").write_bytes(DISC_2)
+    cue.write_text('FILE "Track 01.bin" BINARY\nFILE "Track 02.bin" BINARY\n')
+
+    assert decompress._output_files(str(output)) == sorted([
+        str(cue.resolve()), str((output / "Track 01.bin").resolve()),
+        str((output / "Track 02.bin").resolve())])
+
+
+def test_service_cue_cannot_claim_a_preexisting_adjacent_track(tmp_path):
+    cue = tmp_path / "Game.cue"
+    (tmp_path / "Track 01.bin").write_bytes(DISC_1)
+    cue.write_text('FILE "Track 01.bin" BINARY\n')
+
+    assert decompress._output_files(str(cue)) == []
+
+
+def test_local_cue_requires_every_track_in_its_published_set(tmp_path):
+    cue = tmp_path / "Game.cue"
+    track = tmp_path / "Track 01.bin"
+    track.write_bytes(DISC_1)
+    cue.write_text('FILE "Track 01.bin" BINARY\n')
+
+    assert decompress._disc_outputs_complete([str(cue), str(track)])
+    assert not decompress._disc_outputs_complete([str(cue)])
+
+
+def test_incomplete_service_cue_output_cannot_be_verified(tmp_path):
+    cue = tmp_path / "Game.cue"
+    (tmp_path / "Track 01.bin").write_bytes(DISC_1)
+    cue.write_text('FILE "Track 01.bin" BINARY\nFILE "missing.bin" BINARY\n')
+
+    assert decompress._output_files(str(cue)) == []
+
+
+def test_file_output_rejects_declared_missing_published_file(tmp_path):
+    output = tmp_path / "Game.bin"
+    missing_cue = tmp_path / "Game.cue"
+    output.write_bytes(DISC_1)
+    assert decompress._output_files(str(output), [str(output), str(missing_cue)]) == []
+
+
 def test_dry_run_names_the_engine_and_writes_nothing(tmp_path, monkeypatch):
     _zip(tmp_path / "Set.zip", {"a.bin": DISC_1, "b.bin": DISC_2})
     (tmp_path / "Game.rvz").write_bytes(b"x")
@@ -275,7 +322,9 @@ def test_a_match_the_service_could_not_work_out_is_reported_and_kept(tmp_path, m
 
     source = tmp_path / "Game.rvz"
     source.write_bytes(b"x")
-    output = tmp_path / "Game.iso"
+    service_dir = tmp_path / "service-fixture"
+    service_dir.mkdir()
+    output = service_dir / "Game.iso"
     output.write_bytes(UNLISTED)
     client = FakeClient({str(source): output})
     client.match_file = lambda path: MatchResult(
@@ -457,6 +506,27 @@ def test_a_failed_set_keeps_files_another_writer_added(tmp_path, monkeypatch):
     assert not (folder / "a.bin").exists(), "this run's own file is rolled back"
 
 
+def test_rollback_does_not_unlink_a_file_replaced_by_another_writer(tmp_path, monkeypatch):
+    _zip(tmp_path / "Set.zip", {"a.bin": DISC_1, "b.bin": DISC_2})
+    real = decompress_local._place
+    calls = []
+
+    def place(staged, target):
+        calls.append(target)
+        if len(calls) == 1:
+            real(staged, target)
+            target.unlink()
+            target.write_bytes(b"replacement from another writer")
+            return
+        raise OSError("disk full")
+
+    monkeypatch.setattr(decompress_local, "_place", place)
+    report = _run(tmp_path)
+
+    assert _items(report)["Set.zip"].status == "failed"
+    assert (tmp_path / "Set" / "a.bin").read_bytes() == b"replacement from another writer"
+
+
 def test_a_replaced_original_is_not_deleted(tmp_path, monkeypatch):
     source = _zip(tmp_path / "Game.zip", {"Game (USA).iso": DISC_1})
     dats = _index({"Game (USA).iso": DISC_1})
@@ -481,6 +551,37 @@ def test_the_first_rar_volume_is_deleted_last(tmp_path):
         volumes=[str(tmp_path / f"Game.part{i}.rar") for i in (1, 2, 3)])
     order = [p.name for p in decompress._originals(item)]
     assert order == ["Game.part2.rar", "Game.part3.rar", "Game.part1.rar"]
+
+
+def test_split_rar_cleanup_failure_restores_every_removed_volume(tmp_path, monkeypatch):
+    paths = [tmp_path / f"Game.part{i}.rar" for i in (1, 2)]
+    originals = [b"volume one", b"volume two"]
+    for path, payload in zip(paths, originals):
+        path.write_bytes(payload)
+    output = tmp_path / "verified.iso"
+    output.write_bytes(DISC_1)
+    item = decompress.DecompressItem(
+        source=str(paths[0]), volumes=[str(path) for path in paths],
+        status="verified", dat_match=decompress.VERIFIED,
+        output_files=[str(output)])
+    decompress._record_identities([item])
+    report = decompress.DecompressReport(verified=1, items=[item])
+    real_delete = decompress._delete_if_unchanged
+    calls = []
+
+    def fail_on_second(path, expected):
+        calls.append(path)
+        if len(calls) == 2:
+            return "simulated deletion failure"
+        return real_delete(path, expected)
+
+    monkeypatch.setattr(decompress, "_delete_if_unchanged", fail_on_second)
+
+    decompress._delete_originals([item], report, _index({"verified.iso": DISC_1}))
+
+    assert [path.read_bytes() for path in paths] == originals
+    assert item.status == "kept" and "all removed volumes restored" in item.error
+    assert report.verified == 0 and report.kept == 1 and report.deleted == 0
 
 
 def test_one_zip_reader_serves_the_whole_extraction(tmp_path, monkeypatch):
@@ -512,3 +613,67 @@ def test_listing_outside_a_session_keeps_no_archive_open(tmp_path):
     for source in sources:
         assert source.names() == ["a.bin"]
         assert source._archive is None
+
+
+def test_service_publish_refuses_symlinked_output_parent(tmp_path, monkeypatch):
+    output_root = tmp_path / "published"
+    output_root.mkdir()
+    stage = output_root / f"{decompress_local.STAGING_PREFIX}service-job-2"
+    stage.mkdir()
+    nested = stage / "assets"
+    nested.mkdir()
+    payload = nested / "payload.bin"
+    payload.write_bytes(DISC_1)
+    symlink_parent = output_root / "assets"
+    symlink_parent.mkdir()
+    original_is_symlink = Path.is_symlink
+
+    def report_symlink(path):
+        return path == symlink_parent or original_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", report_symlink)
+    item = decompress.DecompressItem(
+        source=str(tmp_path / "Game.chd"), status="submitted", job_id="job-2",
+        service_output_dir=str(stage))
+    report = decompress.DecompressReport(submitted=1)
+
+    decompress._record_job(
+        item,
+        JobResult(job_id="job-2", status="completed", output_path=str(nested)),
+        job_timeout=60, report=report)
+
+    assert item.status == "failed"
+    assert "publication parent is a symlink" in item.error
+    assert not (symlink_parent / "payload.bin").exists()
+    assert report.failed == 1 and report.decompressed == 0
+
+
+def test_service_file_cue_uses_tracks_from_its_isolated_job_directory(tmp_path):
+    output_root = tmp_path / "published"
+    output_root.mkdir()
+    (output_root / "unrelated.bin").write_bytes(DISC_2)
+    stage = output_root / f"{decompress_local.STAGING_PREFIX}service-job-1"
+    stage.mkdir()
+    cue = stage / "Game.cue"
+    track = stage / "Track 01.bin"
+    track.write_bytes(DISC_1)
+    (stage / "service-temp.bin").write_bytes(DISC_2)
+    cue.write_text('FILE "Track 01.bin" BINARY')
+    item = decompress.DecompressItem(
+        source=str(tmp_path / "Game.chd"), status="submitted", job_id="job-1",
+        service_output_dir=str(stage))
+    report = decompress.DecompressReport(submitted=1)
+
+    decompress._record_job(
+        item,
+        JobResult(job_id="job-1", status="completed", output_path=str(cue)),
+        job_timeout=60, report=report)
+
+    assert item.status == "decompressed"
+    assert {Path(path).name for path in item.output_files} == {
+        "Game.cue", "Track 01.bin"}
+    assert all(Path(path).parent == output_root for path in item.output_files)
+    assert (output_root / "unrelated.bin").read_bytes() == DISC_2
+    assert not (output_root / "service-temp.bin").exists()
+    assert not stage.exists()
+    assert report.decompressed == 1 and report.failed == 0

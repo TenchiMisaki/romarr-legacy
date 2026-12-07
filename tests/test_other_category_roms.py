@@ -110,8 +110,13 @@ def test_a_ds_no_intro_release_under_other_is_accepted():
     assert j.accepted, j.why()
 
 
-def test_a_pc_game_under_other_with_a_version_string_is_a_game():
+def test_a_version_alone_does_not_identify_a_windows_game_under_other():
     j = judge(_release("Hollow Knight Silksong v1.0.29909b.rar"), "Hollow Knight Silksong", WIN)
+    assert not j.accepted
+
+
+def test_a_versioned_game_with_windows_evidence_is_accepted_under_other():
+    j = judge(_release("Hollow Knight Silksong Windows v1.0.29909b.rar"), "Hollow Knight Silksong", WIN)
     assert j.accepted, j.why()
 
 

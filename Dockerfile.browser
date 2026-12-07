@@ -36,6 +36,11 @@ RUN apt-get update \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
+# Fork-specific runtime dependency. Keep the upstream archive-tool list intact.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libzstd1 \
+ && rm -rf /var/lib/apt/lists/*
+
 # npm stays in the builder. This keeps Igir's runtime dependencies in the
 # image SBOM and applies the same security overrides as the default image.
 COPY --from=igir-builder /usr/local/bin/node /usr/local/bin/node
@@ -52,6 +57,10 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
       pip install --no-cache-dir \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz"; \
     fi
+
+# Keep the installer and its vendored HTTP and MessagePack libraries current.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+ | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
 
 ARG ROMARR_WITH_DISCORD=0
 COPY requirements-discord.txt /tmp/requirements-discord.txt

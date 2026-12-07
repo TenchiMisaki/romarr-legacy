@@ -25,6 +25,15 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
+TRUSTED_REPOSITORIES = frozenset((REPOSITORY, "TenchiMisaki/romarr"))
+
+
+def source_repository():
+    """Only use GitHub metadata for explicitly trusted workflow repositories."""
+    value = os.environ.get("GITHUB_REPOSITORY", "")
+    if value not in TRUSTED_REPOSITORIES:
+        raise SourcePinError("unexpected workflow repository")
+    return value
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -63,7 +72,7 @@ def api(path):
     token = os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
-    request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
+    request = Request("https://api.github.com/repos/" + source_repository() + "/" + path, headers=headers)
     for attempt, delay in enumerate((2, 4, 0), start=1):
         try:
             with urlopen(request, timeout=15) as response:
@@ -88,11 +97,12 @@ def api(path):
 
 def live(pr, ref, fetch=api):
     """Resolve official base identity and immutable PR head/base, or one ref."""
+    repository = source_repository()
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != REPOSITORY
+        if (data["base"]["repo"]["full_name"] != repository
                 or data["number"] != int(pr) or data["state"] != "open"):
             raise ValueError("unexpected source identity")
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
@@ -110,6 +120,13 @@ def clean(root, expected):
         for args in (("rev-parse", "HEAD"), ("status", "--porcelain", "--untracked-files=all")):
             values.append(subprocess.check_output(["git", "-C", str(root), *args],
                 env=env, stderr=subprocess.DEVNULL, text=True, timeout=15).strip())
+        if values[0] != expected:
+            print("Checkout verification: HEAD differs from pinned revision.")
+        if values[1]:
+            entries = values[1].splitlines()
+            tracked = sum(not entry.startswith("?? ") for entry in entries)
+            print(f"Checkout verification: {tracked} tracked changes, "
+                  f"{len(entries) - tracked} untracked entries.")
         return values == [expected, ""]
     except (OSError, subprocess.SubprocessError):
         return False
@@ -166,8 +183,7 @@ def collect(path):
 
 def pin(args):
     """Save the pre-test official source snapshot after checking exact checkout."""
-    if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
-        raise SourcePinError("workflow repository does not match")
+    source_repository()
     target = live(args.pr, args.ref)
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
@@ -201,7 +217,7 @@ def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": REPOSITORY, "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": source_repository(), "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
@@ -221,10 +237,14 @@ def finalize(args):
         pass
     try:
         observed = live(target["pr"], target["ref"])
-        if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
+        if observed != {key: target[key] for key in ("head", "base")}:
+            print("Source verification failed: live revision changed during testing.")
+        elif not clean(args.root, target["head"]):
+            print("Source verification failed: checkout revision or cleanliness check failed.")
+        else:
             summary["source"] = "UNCHANGED"
     except (OSError, ValueError, KeyError):
-        pass
+        print("Source verification failed: live GitHub metadata could not be verified.")
     write(args.public / "summary.json", summary)
     members = sorted(p.name for p in args.public.iterdir() if p.name in FILES)
     write(args.public / "manifest.json", {name: hashlib.sha256((args.public / name).read_bytes()).hexdigest()

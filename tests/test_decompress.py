@@ -13,6 +13,7 @@ that ROMarr's decisions do not change when the service misbehaves.
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -98,6 +99,7 @@ class FakeClient:
     def submit_job(self, *, file_path, mode, output_dir=None,
                    duplicate_action="skip", delete_on_verify=False):
         self.submitted.append({"file_path": file_path, "mode": mode,
+                               "output_dir": output_dir,
                                "delete_on_verify": delete_on_verify})
         # ROMarr never delegates deletion to the service -- the gate is
         # ROMarr's, and a submit that says otherwise is a bug.
@@ -109,9 +111,22 @@ class FakeClient:
                 job_id=job_id, status="failed", file_path=file_path,
                 error="service could not handle this file")
         else:
+            published = Path(out)
+            if output_dir:
+                target_dir = Path(output_dir)
+                target_dir.mkdir(parents=True, exist_ok=True)
+                if published.is_dir():
+                    shutil.copytree(published, target_dir, dirs_exist_ok=True)
+                    published = target_dir
+                elif published.is_file():
+                    target = target_dir / published.name
+                    shutil.copy2(published, target)
+                    published = target
+                else:
+                    published = target_dir / published.name
             self._jobs[job_id] = JobResult(
                 job_id=job_id, status="completed", file_path=file_path,
-                mode=mode, output_path=str(out))
+                mode=mode, output_path=str(published))
         return JobResult(job_id=job_id, status="queued", file_path=file_path)
 
     def job_status(self, job_id):
@@ -151,8 +166,12 @@ def library(tmp_path):
     source = games / "TestGame.gba.zip"
     source.write_bytes(b"fake zip bytes")
     output = games / "TestGame.gba"
+    service_dir = tmp_path / "service-output"
+    service_dir.mkdir()
+    service_output = service_dir / output.name
     return {
         "root": games, "source": source, "output": output,
+        "service_output": service_output,
         "content": content, "hashes": hashes,
         "dats": _dat_index_for("TestGame.gba", hashes),
     }
@@ -175,8 +194,8 @@ def _patch_client(monkeypatch, client):
 # ------------------------------------------------------- the happy path --
 
 def test_verified_output_allows_deletion(library, monkeypatch):
-    library["output"].write_bytes(library["content"])
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(library["content"])
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, delete_originals=True)
@@ -188,8 +207,8 @@ def test_verified_output_allows_deletion(library, monkeypatch):
 
 
 def test_without_the_flag_nothing_is_deleted(library, monkeypatch):
-    library["output"].write_bytes(library["content"])
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(library["content"])
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, delete_originals=False)
@@ -207,8 +226,8 @@ def test_unknown_output_keeps_the_original(library, monkeypatch):
     the index did not recognise the replacement would destroy the file the
     index could not protect.
     """
-    library["output"].write_bytes(b"a" * 5000)  # no DAT entry at this size
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(b"a" * 5000)  # no DAT entry at this size
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, delete_originals=True)
@@ -219,7 +238,22 @@ def test_unknown_output_keeps_the_original(library, monkeypatch):
     assert library["source"].exists(), "unknown output must keep the original"
 
 
-def test_bad_dump_keeps_the_original_and_fails_loudly(library, monkeypatch):
+def test_unidentified_same_size_dump_keeps_the_original(library, monkeypatch):
+    """A size match alone cannot identify the dump or authorize deletion."""
+    library["service_output"].write_bytes(bytes(reversed(library["content"])))
+    client = FakeClient({str(library["source"]): library["service_output"]})
+    _patch_client(monkeypatch, client)
+
+    report = _run(library, client, delete_originals=True)
+    d = report.to_dict()
+
+    assert d["deleted"] == 0 and d["kept"] == 1, d
+    item = d["items"][0]
+    assert item["dat_match"] == "unknown", item
+    assert library["source"].exists()
+
+
+def test_conflicting_sha1_keeps_the_original(library, monkeypatch):
     """A recorded CRC and a conflicting SHA-1 must keep the original."""
     from romarr.dat import hash_bytes
 
@@ -227,8 +261,8 @@ def test_bad_dump_keeps_the_original_and_fails_loudly(library, monkeypatch):
     hashes = hash_bytes(content)
     hashes["sha1"] = library["hashes"]["sha1"]
     library["dats"] = _dat_index_for(library["output"].name, hashes)
-    library["output"].write_bytes(content)
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(content)
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, delete_originals=True)
@@ -247,8 +281,8 @@ def test_empty_dat_index_never_deletes(library, monkeypatch):
     must degrade to "extracted, kept everything" rather than "extracted,
     deleted everything it could not check".
     """
-    library["output"].write_bytes(library["content"])
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(library["content"])
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = decompress.run_batch(
@@ -264,8 +298,8 @@ def test_empty_dat_index_never_deletes(library, monkeypatch):
 
 def test_no_dats_at_all_never_deletes(library, monkeypatch):
     """dats=None -- verification skipped entirely -- deletion stays shut."""
-    library["output"].write_bytes(library["content"])
-    client = FakeClient({str(library["source"]): library["output"]})
+    library["service_output"].write_bytes(library["content"])
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = decompress.run_batch(
@@ -277,21 +311,37 @@ def test_no_dats_at_all_never_deletes(library, monkeypatch):
     assert library["source"].exists()
 
 
-def test_remote_match_verifies_what_local_hashes_cannot(library, monkeypatch):
-    """CHD/Dolphin outputs: the container's file hash matches no DAT of its
-    contents, and the service's embedded-hash matching is the second opinion
-    that answers instead."""
-    library["output"].write_bytes(b"container bytes, not the DAT payload")
+def test_remote_match_cannot_authorize_source_deletion(library, monkeypatch):
+    """A service identification response is insufficient destructive proof."""
+    library["service_output"].write_bytes(b"container bytes, not the DAT payload")
     client = FakeClient(
-        {str(library["source"]): library["output"]},
+        {str(library["source"]): library["service_output"]},
         remote_matches={str(library["output"])})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, delete_originals=True)
     d = report.to_dict()
 
-    assert d["verified"] == 1 and d["deleted"] == 1, d
-    assert not library["source"].exists()
+    assert d["deleted"] == 0 and d["kept"] == 1, d
+    assert library["source"].exists()
+
+
+def test_outputs_are_reverified_before_source_deletion(library, monkeypatch):
+    library["service_output"].write_bytes(library["content"])
+    client = FakeClient({str(library["source"]): library["service_output"]})
+    _patch_client(monkeypatch, client)
+    original_verify = decompress._verify_outputs
+
+    def verify_then_mutate(files, dats, service):
+        result = original_verify(files, dats, service)
+        library["output"].write_bytes(b"changed after verification")
+        return result
+
+    monkeypatch.setattr(decompress, "_verify_outputs", verify_then_mutate)
+    report = _run(library, client, delete_originals=True)
+
+    assert report.deleted == 0 and report.kept == 1
+    assert library["source"].exists(), "changed outputs must retain the source"
 
 
 # ------------------------------------------------------------ failure modes --
@@ -337,7 +387,7 @@ def test_no_url_is_an_error_not_a_crash(tmp_path):
 
 
 def test_dry_run_submits_nothing(library, monkeypatch):
-    client = FakeClient({str(library["source"]): library["output"]})
+    client = FakeClient({str(library["source"]): library["service_output"]})
     _patch_client(monkeypatch, client)
 
     report = _run(library, client, dry_run=True, delete_originals=True)
@@ -367,8 +417,8 @@ def test_cue_output_verifies_all_named_tracks_across_line_endings(tmp_path):
     track.write_bytes(b"track payload")
     (tmp_path / "Unrelated.bin").write_bytes(b"not an output")
     dats = _dat_index_for(track.name, hash_bytes(track.read_bytes()))
-    outputs = decompress._output_files(str(cue))
-    assert outputs == [str(cue), str(track)]
+    outputs = decompress._output_files(str(cue), (str(track),))
+    assert outputs == sorted([str(cue), str(track)])
     assert decompress._verify_outputs(outputs, dats, None)[0] == VERIFIED
     track.unlink()
     assert decompress._verify_outputs(outputs, dats, None)[0] == "bad-dump"

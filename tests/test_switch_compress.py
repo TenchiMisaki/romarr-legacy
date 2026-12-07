@@ -100,9 +100,9 @@ class _Service:
         return [c[2]["json"] for c in self.calls if c[:2] == ("POST", "/api/jobs")]
 
 
-def _client(service, api_key=""):
+def _client(service, api_key="", base_url="http://comp:8080"):
     return CompressatoriumClient(
-        CompressatoriumConfig(base_url="http://comp:8080", api_key=api_key),
+        CompressatoriumConfig(base_url=base_url, api_key=api_key),
         session=service)
 
 
@@ -232,8 +232,8 @@ def test_an_nsp_is_compressed_and_the_original_goes(tmp_path):
     service = _Service(finish=_compressed(source),
                        status={"id": "job-1", "status": "completed",
                                "output_path": str(output)})
-    outcome = compress_import(source, url="http://comp:8080", compression="block:18",
-                              client=_client(service, api_key="tok"),
+    outcome = compress_import(source, url="https://comp:8080", compression="block:18",
+                              client=_client(service, api_key="tok", base_url="https://comp:8080"),
                               poll_interval=0)
     assert outcome == CompressOutcome(str(source), COMPRESSED, str(output), "job-1")
     body, = service.posted()

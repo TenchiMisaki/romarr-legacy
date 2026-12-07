@@ -34,13 +34,33 @@ jobs:
           python-version: "3.13"
 
       - name: Install
-        # Hash-pinned: every package and file hash is in locks/ci.txt
-        # (regenerate with scripts/lock-requirements.sh).
-        run: pip install --require-hashes -r locks/ci.txt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools p7zip-full unar
+          # Keep the fork's browser tests while using the upstream hash-pinned CI lock.
+          # The supplemental wheels are pinned for this Linux x64 Python 3.13 job.
+          cat > "$RUNNER_TEMP/romarr-browser-requirements.txt" <<'REQUIREMENTS'
+          playwright==1.62.0 --hash=sha256:ba33bae6a13b3d9d354c751cb618af357d20fe1d57767cbcce52079bbef17ad3
+          greenlet==3.2.4 --hash=sha256:23768528f2911bcd7e475210822ffb5254ed10d71f4028387e5a99b4c6699671 --hash=sha256:d76383238584e9711e20ebe14db6c88ddcedc1829a9ad31a584389463b5aa504
+          pyee==13.0.0 --hash=sha256:48195a3cddb3b1515ce0695ed76036b5ccc2ef3a9f963ff9f77aec0139845498
+          REQUIREMENTS
+          sh scripts/install-ci-dependencies.sh -r "$RUNNER_TEMP/romarr-browser-requirements.txt"
+          python -m playwright install --with-deps chromium
+
+      - name: Read Archive.org fixture pin
+        id: archive_org_fixture
+        shell: bash
+        run: |
+          test -f locks/archive-org-fixture.txt && test ! -L locks/archive-org-fixture.txt
+          mapfile -t pins < locks/archive-org-fixture.txt
+          [[ ${#pins[@]} -eq 1 && "${pins[0]}" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "${pins[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Prepare private test evidence
+        env:
+          EXPECTED_ARCHIVE_ORG_FIXTURE: ${{ steps.archive_org_fixture.outputs.sha }}
         run: |
-          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
+          bash scripts/checkout-archive-org-fixture.sh "$EXPECTED_ARCHIVE_ORG_FIXTURE" "$RUNNER_TEMP/archive-org-proof"
           cp scripts/ci_evidence.py "$RUNNER_TEMP/romarr-ci-evidence.py"
 
       - name: Pin source before tests
@@ -55,6 +75,12 @@ jobs:
       - name: Test without credentials
         id: source_tests
         env:
+          # These cases are required by the Windows source-smoke job.
+          PYTEST_ADDOPTS: >-
+            --deselect=tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+            --deselect=tests/test_library.py::test_staged_publication_falls_back_when_windows_denies_hardlinks
+            --deselect=tests/test_quarantine.py::test_restore_uses_no_clobber_rename_when_hardlinks_are_denied
+            --deselect=tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
           ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE: ${{ runner.temp }}/archive-org-proof
         run: >-
           python -I "$RUNNER_TEMP/romarr-ci-evidence.py" run
@@ -112,7 +138,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -241,14 +267,6 @@ jobs:
           test "$(awk '/^Umask:/ {print $2}' /proc/$(docker inspect -f '{{.State.Pid}}' smoke)/status)" = "0002" \
             || { echo "server process did not inherit UMASK=002"; exit 1; }
 
-          echo "--- a PUID user can mount a cloud folder with FUSE ---"
-          # fusermount3 refuses a caller with no /etc/passwd entry, which
-          # every numeric PUID used to be; the entrypoint now names it.
-          docker run --rm --device /dev/fuse --cap-add SYS_ADMIN \
-            --security-opt apparmor=unconfined -e PUID=1026 -e PGID=100 \
-            romarr:smoke sh -c 'mkdir -p /tmp/src /tmp/mnt && echo ok > /tmp/src/f && rclone mount /tmp/src /tmp/mnt --allow-other --daemon --daemon-wait 10s && test "$(cat /tmp/mnt/f)" = ok && fusermount3 -u /tmp/mnt' \
-            || { echo "a PUID user cannot mount with FUSE"; exit 1; }
-
           docker rm -f smoke
 
       - name: Build and push
@@ -257,7 +275,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser
@@ -315,6 +333,28 @@ jobs:
   # Browser download client. The default image is Alpine, where Playwright
   # cannot be installed at all (issue #35), so this is a separate tag rather
   # than a flag. No Chromium inside: it talks to a `playwright run-server`.
+  fuse-smoke:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image for FUSE validation
+        run: docker build --tag romarr:smoke .
+      - name: Verify a non-root user can mount a local fixture
+        run: |
+          echo "--- a PUID user can mount a cloud folder with FUSE ---"
+          # fusermount3 refuses a caller with no /etc/passwd entry, which
+          # every numeric PUID used to be; the entrypoint now names it.
+          docker run --rm --network none --device /dev/fuse --cap-add SYS_ADMIN \
+            --security-opt apparmor=unconfined -e PUID=1026 -e PGID=100 \
+            romarr:smoke sh -c 'mkdir -p /tmp/src /tmp/mnt && echo ok > /tmp/src/f && rclone mount /tmp/src /tmp/mnt --allow-other --daemon --daemon-wait 10s && test "$(cat /tmp/mnt/f)" = ok && fusermount3 -u /tmp/mnt' \
+            || { echo "a PUID user cannot mount with FUSE"; exit 1; }
+
   image-browser:
     needs: test
     runs-on: ubuntu-latest
@@ -332,7 +372,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -407,7 +447,7 @@ jobs:
           context: .
           file: Dockerfile.browser
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser

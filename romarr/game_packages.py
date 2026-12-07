@@ -276,7 +276,7 @@ _SERIAL_PLATFORMS = {
 }
 #: PlayStation serials: PS4/PS5, PS3, Vita and PSP disc and digital prefixes.
 _TITLE_ID_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?P<tid>(?:" + "|".join(_SERIAL_PLATFORMS) + r")[-_]?\d{5})(?![0-9])",
+    r"(?<![A-Za-z0-9])(?P<tid>(?:" + "|".join(_SERIAL_PLATFORMS) + r")[-_]?\d{5})(?![A-Za-z0-9])",
     re.IGNORECASE)
 _SWITCH_TID_RE = re.compile(r"\[([0-9a-fA-F]{16})\]")
 _HIGH_WORD_TID_RE = re.compile(r"(?<![0-9a-fA-F])(000[45][0-9a-fA-F]{4})([0-9a-fA-F]{8})(?![0-9a-fA-F])")
@@ -385,12 +385,40 @@ def identify(text: str, platform_slug: str) -> tuple[str, str]:
         return base_tid_of(tid), kind if kind in PARTS else ""
     roles = _HIGH_WORD_ROLES.get(platform_slug)
     if roles:
-        found = {(f"{high[:4]}0000{low}".lower(), roles[high.lower()])
-                 for high, low in _HIGH_WORD_TID_RE.findall(text)
-                 if high.lower() in roles}
-        if len(found) == 1:
-            return found.pop()
+        matches = {(f"{high[:4]}0000{low}".lower(), roles[high.lower()])
+                   for high, low in _HIGH_WORD_TID_RE.findall(text)
+                   if high.lower() in roles}
+        if len(matches) == 1:
+            return next(iter(matches))
     return "", ""
+
+
+def has_conflicting_ids(text: str, platform_slug: str, *,
+                        allow_same_family_roles: bool = False) -> bool:
+    """Whether text contains conflicting identities for this platform.
+
+    Release titles may describe one game with several package roles. A single
+    selected filename still requires one unambiguous identity unless explicitly
+    called in release-title mode.
+    """
+    text = str(text or "")
+    if platform_slug in _SWITCH:
+        matches = {(base_tid_of(tid), classify_tid(tid)) for tid in _SWITCH_TID_RE.findall(text)}
+        if allow_same_family_roles:
+            return len({family for family, _ in matches}) > 1
+        return len(matches) > 1
+    roles = _HIGH_WORD_ROLES.get(platform_slug)
+    if roles:
+        matches = {(f"{high[:4]}0000{low}".lower(), roles[high.lower()])
+                   for high, low in _HIGH_WORD_TID_RE.findall(text)
+                   if high.lower() in roles}
+        return len(matches) > 1
+    return False
+
+
+def has_switch2_specific_id(text: str) -> bool:
+    """Whether a Switch title ID has the platform-specific 0x04 prefix."""
+    return any(tid.lower().startswith("04") for tid in _SWITCH_TID_RE.findall(str(text or "")))
 
 
 def names_platform(text: str, platform_slug: str) -> bool:
@@ -414,7 +442,25 @@ def held_parts(title: str, wanted: str, platform_slug: str) -> frozenset[str]:
     "Game [0004000E001B4000]" is a 3DS update whatever its words say; a
     combined pack ("Game + Update + DLC") keeps every part its words name.
     """
+    if has_conflicting_ids(title, platform_slug, allow_same_family_roles=True):
+        return frozenset()
     parts = release_parts(title, wanted)
+    if platform_slug in _SWITCH:
+        ids = _SWITCH_TID_RE.findall(str(title or ""))
+        families = {base_tid_of(tid) for tid in ids}
+        if len(families) == 1 and len(ids) > 1:
+            id_parts = {classify_tid(tid) for tid in ids} & set(PARTS)
+            # Multiple IDs in one family can all be update or DLC IDs. The
+            # plain-title fallback in release_parts() includes BASE by default,
+            # so keep it only when an ID or explicit combined-pack evidence says
+            # the release also contains the base game.
+            markers = _markers(str(title or "").lower(), wanted)
+            explicit_combined = bool(_BASE_RE.search(str(title or "").lower())
+                                     or any(joined for _, _, joined in markers))
+            covered = set(parts)
+            if BASE not in id_parts and not explicit_combined:
+                covered.discard(BASE)
+            return frozenset(covered | id_parts)
     by_id = identify(title, platform_slug)[1]
     # The title ID decides unless the words name a real combined pack. An
     # edition name alone ("Game Complete Edition [0004000E001B4000]") does
@@ -425,18 +471,52 @@ def held_parts(title: str, wanted: str, platform_slug: str) -> frozenset[str]:
 
 
 _JOIN_RE = re.compile(r"\s*\+\s*|\s+&\s+")
+_PACKAGE_FILE_METADATA_RE = re.compile(
+    r"\[[0-9a-f]{8,20}\]|\[[a-z]{4}\d{5}\]|\[v\d+\]|\.(?:nsp|nsz|xci|pkg|cia|vpk|wud|wux|wua|iso|pbp)$",
+    re.IGNORECASE)
 
 
-def extras_are_parts(title: str) -> bool:
+def extras_are_parts(title: str, wanted: str = "", metadata=()) -> bool:
     """Whether everything joined to the game by "+" or "&" is an update or DLC.
 
     "Bloodborne + Update 1.09 + Dark Souls III" holds a second game, so it is
-    a compilation, not a package of one game.
+    a compilation, not a package of one game. Separators inside `wanted` are
+    part of the game name, and a later segment must not introduce another game
+    before its package marker ("Dark Souls III DLC").
     """
     title = str(title or "")
     if "+" not in title and "&" not in title:
         return True
-    return all(_MARKER_RE.search(part.lower()) for part in _JOIN_RE.split(title)[1:])
+    if wanted:
+        title_words = list(re.finditer(r"[a-z0-9]+", title.lower()))
+        wanted_words = re.findall(r"[a-z0-9]+", str(wanted).lower())
+        if (wanted_words and len(title_words) >= len(wanted_words)
+                and [m.group() for m in title_words[:len(wanted_words)]] == wanted_words):
+            title = title[title_words[len(wanted_words) - 1].end():]
+
+    filler = {"all", "the", "latest", "every"}
+    release_metadata = {"and", "dlc", "update", "patch", "pack", "package", "edition", "version",
+                        "ps3", "ps4", "ps5", "psvita", "psv", "psp", "psx", "pc", "gog", "steam", "windows",
+                        "switch", "nsw", "wii", "wiiu", "3ds", "xbox", "xbox360",
+                        "duplex", "venom", "codex", "plaza", "reloaded", "fitgirl", "dodi", "rune", "repack"}
+    release_metadata.update(word for label in metadata
+                            for word in re.findall(r"[a-z0-9]+", str(label).lower()))
+    for part in _JOIN_RE.split(title)[1:]:
+        marker = _MARKER_RE.search(part.lower())
+        if marker is None:
+            return False
+        before_marker = re.findall(r"[a-z0-9]+", part[:marker.start()].lower())
+        if any(word not in filler and not re.fullmatch(r"v?\d+x?", word)
+               for word in before_marker):
+            return False
+        after_marker_text = _PACKAGE_FILE_METADATA_RE.sub(" ", part[marker.end():].lower())
+        after_marker_text = _MARKER_RE.sub(" ", after_marker_text)
+        after_marker = re.findall(r"[a-z0-9]+", after_marker_text)
+        if any(word not in filler and word not in release_metadata
+               and not re.fullmatch(r"v?\d+x?", word)
+               and not re.fullmatch(r"multi\d*", word) for word in after_marker):
+            return False
+    return True
 
 
 def file_role(relative: str, header: PackageHeader | None = None, wanted: str = "",
@@ -456,7 +536,12 @@ def file_role(relative: str, header: PackageHeader | None = None, wanted: str = 
     if by_id:
         return by_id
     for folder in reversed(parts[:-1]):
-        found = release_parts(folder)
+        dedicated = re.sub(r"[\s_-]+", " ", folder.strip().casefold())
+        if dedicated in {"update", "updates", "patch", "patches"}:
+            return UPDATE
+        if dedicated in {"dlc", "add on", "add ons", "addon", "addons"}:
+            return DLC
+        found = release_parts(folder, wanted)
         if found in ({UPDATE}, {DLC}):
             return next(iter(found))
     name = parts[-1] if parts else ""

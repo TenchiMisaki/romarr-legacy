@@ -2446,6 +2446,7 @@ class DebridClient:
         self._probe_state = threading.local()
         self._fetched_lock = threading.RLock()
         self._fetched_local: dict[str, dict] = {}
+        self._copy_failures: dict[tuple[str, str], int] = {}
 
     @property
     def configured(self) -> bool:
@@ -2675,11 +2676,49 @@ class DebridClient:
         if not self.configured:
             return []
         try:
-            finished = self._finished()
+            jobs = [entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
+                    for entry in self._finished() if entry]
         except Exception:
             return []
-        return [{"name": str(item[0]), "worker_active": True, "progress": 1.0}
-                for item in finished if item]
+        exhausted = self._exhausted_copy_keys({self._copy_identity(job) for job in jobs})
+        rows = []
+        for job in jobs:
+            if self._copy_identity(job) in exhausted:
+                continue
+            row = {"name": job.name, "worker_active": True, "progress": 1.0}
+            if job.info_hash:
+                row["hash"] = str(job.info_hash)
+            rows.append(row)
+        return rows
+
+    @staticmethod
+    def _copy_identity(job: _DebridJob) -> tuple[str, str]:
+        """Key retries by a provider job ID, or by the legacy hash or name."""
+        if job.job_id:
+            return "id", job.job_id
+        if job.info_hash:
+            return "hash", str(job.info_hash).strip().lower()
+        return "name", job.name
+
+    def _exhausted_copy_keys(self, live: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Forget retired jobs and report live copies that exhausted retries."""
+        with self._fetched_lock:
+            self._copy_failures = {key: count for key, count in self._copy_failures.items()
+                                   if key in live}
+            return {key for key, count in self._copy_failures.items() if count >= 3}
+
+    def _copy_job(self, job: _DebridJob, target: Path, *, fetch: bool) -> bool:
+        """Fetch a job and track failures only when an actual copy was attempted."""
+        copied = self._fetch_links(job.links, target, fetch=fetch)
+        if fetch:
+            key = self._copy_identity(job)
+            with self._fetched_lock:
+                if copied:
+                    self._copy_failures.pop(key, None)
+                else:
+                    failures = self._copy_failures.get(key, 0)
+                    self._copy_failures[key] = min(failures + 1, 3)
+        return copied
 
     def _finished(self) -> list[tuple[str, list]]:
         """`(name, links)` for every one of our items the cloud has finished.
@@ -2878,7 +2917,7 @@ class DebridClient:
                 job = entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
                 links = job.links
                 target = Path(self._config.save_path) / (job.folder or job.name)
-                if self._fetch_links(links, target, fetch=fetch):
+                if self._copy_job(job, target, fetch=fetch):
                     row = {"name": job.name, "content_path": str(target),
                            "save_path": self._config.save_path,
                            "state": self.DONE_STATE}
@@ -3466,11 +3505,19 @@ class TorBox(DebridClient):
         out = []
         if not self.configured:
             return out
-        for ident, row, _ in self._owned_torrents():
+        owned = list(self._owned_torrents())
+        exhausted = self._exhausted_copy_keys({
+            ("id", f"torbox:{ident}") for ident, row, _ in owned
+            if row.get("download_finished") is True and row.get("download_present") is True
+        })
+        for ident, row, _ in owned:
+            job_id = f"torbox:{ident}"
             state = states.get(str(row.get("download_state") or ""))
             ready = row.get("download_finished") is True and row.get("download_present") is True
+            if ready and ("id", job_id) in exhausted:
+                continue
             if state or ready:
-                out.append({"id": f"torbox:{ident}", "name": row.get("name") or ident,
+                out.append({"id": job_id, "name": row.get("name") or ident,
                             "hash": str(row.get("hash") or ""), "state": state or "completed",
                             "progress": 1.0 if ready else 0.0,
                             "dlspeed": row.get("download_speed") or 0,

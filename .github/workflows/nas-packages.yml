@@ -217,7 +217,7 @@ jobs:
 
   attach:
     name: Attach to the release
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && github.repository == 'BlizzHacker/romarr'
     needs: [compose, synology, qnap, asustor]
     runs-on: ubuntu-latest
     permissions:

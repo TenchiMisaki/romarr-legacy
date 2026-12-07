@@ -111,6 +111,12 @@ def test_the_webhook_secret_is_a_declared_masked_field():
     assert "secret" in notify.NOTIFIERS["webhook"]["fields"]
     assert "secret" in MASKED_ITEM_FIELDS["connections"]
 
+def test_signed_webhook_requires_https_before_sending(wire):
+    calls, _ = wire
+    assert not notify._webhook(hook(url="http://hook.test/in", secret="s" * 20),
+                               Message(ON_GRAB, "test"))
+    assert calls == []
+
 
 def test_generic_webhook_carries_request_id_platform_and_assets(wire):
     calls, _ = wire

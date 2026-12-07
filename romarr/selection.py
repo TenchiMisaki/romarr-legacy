@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from .release_guards import demo_refusal, executable_refusal, release_age_minutes
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
-                           PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
+                           PLATFORM_CATEGORIES, extras_are_parts, has_switch2_specific_id,
+                           held_parts, names_platform,
                            normalise_parts, title_before_parts)
 
 log = logging.getLogger(__name__)
@@ -557,7 +558,7 @@ _BRACKET_GROUP_RE = re.compile(
 )
 _INVERTED_ARTICLE_RE = re.compile(rf",\s*(?:the|an?)(?=\s*$|\s*[:{_DASH_CHARS}])", re.IGNORECASE)
 _LEADING_ARTICLE_RE = re.compile(r"^\s*(?:the|an?)\s+", re.IGNORECASE)
-_PLUS_SEP_RE = re.compile(r"\s*\+\s*")
+_PLUS_SEP_RE = re.compile(r"\s*\+\s*|\s+&\s+")
 _PLATFORM_SEP_RE = re.compile(rf"\s+[{_DASH_CHARS}]\s+|:\s+")
 _TRAILING_SUBTITLE_SEP_RE = re.compile(rf"^\s*(?::|[{_DASH_CHARS}]+(?=\s))")
 _TRAILING_CHUNK_SPLIT_RE = re.compile(rf"\s*:\s*|\s+[{_DASH_CHARS}]+\s+")
@@ -878,7 +879,15 @@ def _package_title_matches(title: str, wanted: str) -> bool:
     "Game". Console scene releases are dot-separated, so the spaced reading of
     the title is tried as well.
     """
-    if not extras_are_parts(title):
+    def keep_tag(match):
+        tokens = [token for token in re.split(r"[,/ ]+", match.group(1).strip().lower()) if token]
+        known = bool(tokens) and (
+            all(token in _LANGUAGE_CODES for token in tokens)
+            or all(token in _TOKEN_TO_REGIONS for token in tokens))
+        return " " if known else match.group(0)
+
+    package_check_title = _TAG_RE.sub(keep_tag, title)
+    if not extras_are_parts(package_check_title, wanted, PC_RELEASE_MARKERS):
         return False   # "+ Another Game" is a compilation, never truncated away
     spaced = _scene_spaced(title)
     candidates = {spaced, title_before_parts(title, wanted), title_before_parts(spaced, wanted)}
@@ -979,7 +988,10 @@ def judge(release: Release, wanted: str,
         if all(4000 <= c < 5000 for c in release.categories):
             return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
-    if not (title_matches(release.title, wanted)
+    raw_title_match = title_matches(release.title, wanted)
+    if raw_title_match and packaged:
+        raw_title_match = extras_are_parts(release.title, wanted, PC_RELEASE_MARKERS)
+    if not (raw_title_match
             or (packaged and _package_title_matches(release.title, wanted))):
         return Judgement(-500, verdict=f"title does not match {wanted!r}")
     demo = demo_refusal(release.title, wanted)
@@ -1267,6 +1279,33 @@ def judge(release: Release, wanted: str,
     # Award the title-match tie-breaker when no platform was constrained, when
     # the release came from a platform-scoped ROM Hub, or when positive platform
     # evidence exists — so an unmarked indexer upload cannot qualify on title alone.
+    if platform is not None:
+        platform_category = bool(set(PLATFORM_CATEGORIES.get(platform.slug, ()))
+                                 & set(release.categories))
+        if platform.slug in ("ps4", "ps5"):
+            other_console = "ps5" if platform.slug == "ps4" else "ps4"
+            if names_platform(release.title, other_console):
+                return Judgement(-300, verdict=f"conflicting {other_console.upper()} package identity")
+            distinguishes = (names_platform(release.title, platform.slug)
+                             or names_plat or names_explicit_name or platform_category
+                             or path_confirms_platform or release.protocol == "hub")
+            if _has_extension(lowered, platform.extensions) and not distinguishes:
+                return Judgement(-300, verdict=f"shared package format does not identify {platform.name}")
+        elif platform.slug in ("switch", "switch-2"):
+            says_switch_2 = any(_mentions(lowered, marker)
+                                for marker in ("switch 2", "switch2", "nsw2"))
+            says_switch = any(_mentions(lowered, marker)
+                              for marker in ("nintendo switch", "switch", "nsw"))
+            switch2_id = has_switch2_specific_id(release.title)
+            if platform.slug == "switch" and (says_switch_2 or switch2_id):
+                return Judgement(-300, verdict="release identifies Nintendo Switch 2")
+            if platform.slug == "switch-2" and says_switch and not says_switch_2:
+                return Judgement(-300, verdict="release identifies Nintendo Switch")
+            if platform.slug == "switch-2" and not (
+                    says_switch_2 or switch2_id or path_confirms_platform
+                    or release.protocol == "hub"):
+                return Judgement(-300, verdict="no Nintendo Switch 2-specific evidence")
+
     has_platform_evidence = (
         platform is None
         or release.protocol == "hub"
@@ -1276,9 +1315,13 @@ def judge(release: Release, wanted: str,
         or names_explicit_name
         or has_native_marker
     )
-    if packaged and not digital and not (
+    pc_category = (platform is not None and platform.slug == "win"
+                   and any(4000 <= int(category) <= 4999
+                           for category in release.categories))
+    if packaged and (not digital or (platform is not None and platform.slug == "win")) and not (
             has_platform_evidence or names_platform(release.title, platform.slug)
-            or set(PLATFORM_CATEGORIES.get(platform.slug, ())) & set(release.categories)):
+            or set(PLATFORM_CATEGORIES.get(platform.slug, ())) & set(release.categories)
+            or pc_category):
         # Package points must never make an unmarked console release usable:
         # the grab needs the platform's name, its extension, a title ID, the
         # platform's indexer category or a path. PC releases never name their
@@ -1485,29 +1528,34 @@ def best_release(releases: list[Release], wanted: str,
                  profile=None, blocklist=None, parts=None,
                  preferred_group: str = "") -> Release | None:
     """The highest-scoring usable release, or None if nothing qualifies."""
-    ranked = [(judge(r, wanted, platform, profile=profile,
-                     blocklist=blocklist, parts=parts,
-                     preferred_group=preferred_group).points, r) for r in releases]
-    ranked = [(s, r) for s, r in ranked if s > 0]
+    requested = set(normalise_parts(parts)) if platform and platform.slug in PACKAGE_PLATFORMS else set()
+    ranked = []
+    for release in releases:
+        verdict = judge(release, wanted, platform, profile=profile,
+                        blocklist=blocklist, parts=parts, preferred_group=preferred_group)
+        if verdict.points > 0:
+            coverage = (len(held_parts(release.title, wanted, platform.slug) & requested)
+                        if requested else 0)
+            ranked.append((coverage, verdict.points, release))
     if not ranked:
         return None
     if getattr(profile, "preferred_protocol", "auto") in ("usenet", "torrent"):
         # A release without a download link cannot prevent a usable fallback.
-        ranked = [(s, r) for s, r in ranked if r.download_url] or ranked
-    # Apply protocol preference, then score and size tie-breaks.
+        ranked = [entry for entry in ranked if entry[2].download_url] or ranked
+    # Prefer requested package coverage, then protocol, score and size.
     size_pref = (getattr(profile, "size_preference", "") or "auto").lower() if profile else "auto"
     if size_pref == "smaller":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], pair[1].size))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], pair[2].size))
     elif size_pref == "larger":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], -pair[1].size))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], -pair[2].size))
     elif size_pref == "none":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0],))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1]))
     else:
         if platform is not None and platform.is_disc:
-            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], -pair[1].size))
+            ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], -pair[2].size))
         else:
-            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], pair[1].size))
-    return ranked[0][1]
+            ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], pair[2].size))
+    return ranked[0][2]
 
 
 _EXTRA_SUFFIXES = (

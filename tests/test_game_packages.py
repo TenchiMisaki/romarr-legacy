@@ -1,4 +1,5 @@
 """PS4 base game, update and DLC: release classification, scoring and game folders."""
+import hashlib
 import json
 import sys
 import threading
@@ -10,11 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from romarr.app import ROMarr, make_handler
+from romarr.app import PendingParts, ROMarr, make_handler
 from romarr.import_intent import preview_import
 from romarr.library import ImportResult, import_rom
 from romarr.platforms import resolve
-from romarr.game_packages import (DEFAULT_PARTS, file_role, game_folder_name, identify, imported_role,
+from romarr.game_packages import (DEFAULT_PARTS, extras_are_parts, file_role, game_folder_name, held_parts, identify, imported_role,
                                   normalise_parts,
                                  parse_header, plan_game_folder, release_parts, title_before_parts,
                                  title_id)
@@ -44,6 +45,8 @@ def header(content_type=0x1A, flags=0, content_id=CONTENT_ID, size=0x80):
 
 BASE_PKG = header()
 PATCH_PKG = header(flags=0x40000000)
+PATCH_BLOODBORNE_PKG = header(flags=0x40000000,
+                              content_id="UP9000-CUSA03173_00-BLOODBORNE00000")
 FIRST_PATCH_PKG = header(flags=0x00100000)
 DELTA_PKG = header(content_type=0x1E)
 DLC_PKG = header(content_type=0x1B, content_id="UP9000-CUSA00552_00-TLOUREMLEFTBEHND")
@@ -276,11 +279,15 @@ PLATFORM_TITLES = [
     ("ps3", "Resistance 3", "Resistance.3.PS3-DUPLEX", 8 * GB, {"base"}),
     ("ps3", "Resistance 3", "Resistance.3.Update.v1.04.PS3-DUPLEX", 200 * 1024 ** 2, {"update"}),
     ("ps3", "Resistance 3", "Resistance 3 [BCUS98153] + Update 1.04 + DLC PS3", 8 * GB, {"base", "update", "dlc"}),
-    ("psvita", "Persona 4 Golden", "Persona 4 Golden PSV + Update 1.01", 3 * GB, {"base", "update"}),
+    ("psvita", "Persona 4 Golden", "Persona 4 Golden + Update 1.01 PSV", 3 * GB, {"base", "update"}),
     ("psp", "Monster Hunter Freedom Unite", "Monster Hunter Freedom Unite DLC Pack PSP", 50 * 1024 ** 2, {"dlc"}),
     ("3ds", "Fire Emblem Fates", "Fire Emblem Fates 3DS + Update + All DLC", 3 * GB, {"base", "update", "dlc"}),
     ("wiiu", "Mario Kart 8", "Mario Kart 8 WiiU Update v4.1", 600 * 1024 ** 2, {"update"}),
     ("switch", "Bayonetta 2", "Bayonetta 2 NSW + Update v1.2.0 + DLC", 12 * GB, {"base", "update", "dlc"}),
+    ("switch", "Bayonetta 2", "Bayonetta 2 + Update [01007960049A0800][v196608].nsp", 500 * 1024 ** 2, {"base", "update"}),
+    ("ps4", "Bloodborne", "Bloodborne + Update 1.09 PS4 [USA]", 2 * GB, {"base", "update"}),
+    ("ps4", "Bloodborne", "Bloodborne + Update 1.09 [CUSA00900] PS4", 2 * GB, {"base", "update"}),
+    ("ps4", "The Last of Us Remastered", "The Last of Us Remastered PS4 + Update 1.11 and all DLC", 4 * GB, {"base", "update", "dlc"}),
     ("switch", "Bayonetta 2", "Bayonetta.2.Update.v1.2.0.NSW-VENOM", 500 * 1024 ** 2, {"update"}),
     ("xbox360", "Halo 3", "Halo 3 XBOX360 + Title Update + DLC", 7 * GB, {"base", "update", "dlc"}),
 ]
@@ -352,7 +359,11 @@ def test_every_package_platform_imports_one_game_folder(tmp_path, slug, files, f
     download = download_with(tmp_path, files)
     library = tmp_path / "library"
     platform = resolve(slug)
-    results = import_rom(download, platform, library, package_folders=True, game_title=folder)
+    roles_by_file = ({"Persona 4 Golden.vpk": "base",
+                      "Update/Persona 4 Golden Patch.vpk": "update",
+                      "DLC/Persona 4 Golden Costumes.vpk": "dlc"} if slug == "psvita" else None)
+    results = import_rom(download, platform, library, package_folders=True, game_title=folder,
+                         package_roles=roles_by_file)
     game = library / slug / folder
     roles = {Path(r.destination).parent.name: Path(r.destination).name for r in results if r.ok}
     assert all(r.ok for r in results), [r.reason for r in results]
@@ -398,6 +409,19 @@ def unmarked(title, categories=(1000,)):
     return Release(title, 0, 0, categories, "https://nzb.example/get/1", "usenet")
 
 
+def test_requested_package_coverage_ranks_before_seeders():
+    base = rel("Bloodborne PS4", seeders=20)
+    pack = rel("Bloodborne PS4 + Update 1.09", seeders=1)
+    assert best_release([base, pack], "Bloodborne", PS4,
+                        parts=("base", "update")) is pack
+
+
+def test_ampersand_compilation_does_not_match_raw_package_title():
+    verdict = judge(rel("Bloodborne PS4 & Dark Souls III with Update"),
+                    "Bloodborne", PS4, parts=("base", "update"))
+    assert verdict.verdict == "title does not match 'Bloodborne'"
+
+
 def test_package_points_never_make_an_unmarked_release_usable():
     verdict = judge(unmarked("The Last of Us Remastered + Update 1.11 + 3 DLC"), GAME, PS4)
     assert not verdict.accepted and verdict.verdict.startswith("no Sony PlayStation 4 evidence")
@@ -440,6 +464,37 @@ def test_import_files_base_update_and_dlc_in_one_game_folder(tmp_path):
                                             str(game / "update" / "UP9000-CUSA00552-patch.pkg"),
                                             str(game / "dlc" / "Left Behind.pkg")])
     assert (game / "update" / "UP9000-CUSA00552-patch.pkg").read_bytes() == PATCH_PKG + b"patch"
+
+
+def test_partial_package_import_retry_reuses_only_recorded_matching_output(tmp_path):
+    download = download_with(tmp_path, FILES)
+    library = tmp_path / "library"
+    base_name = "UP9000-CUSA00552.pkg"
+    base_destination = library / "ps4" / "The Last of Us Remastered" / base_name
+    first, = import_rom(download, PS4, library, package_folders=True,
+                        game_title="The Last of Us Remastered",
+                        selected_primaries=[base_name])
+    assert first.ok and first.destination == base_destination
+
+    retried = import_rom(download, PS4, library, package_folders=True,
+                         game_title="The Last of Us Remastered",
+                         previously_imported_paths=[str(base_destination)])
+    assert all(result.ok for result in retried)
+    assert any(result.destination == base_destination and result.ok for result in retried)
+    assert (library / "ps4" / "The Last of Us Remastered" / "update"
+            / "UP9000-CUSA00552-patch.pkg").is_file()
+
+
+def test_partial_retry_does_not_accept_unrecorded_preexisting_output(tmp_path):
+    download = download_with(tmp_path, {"UP9000-CUSA00552.pkg": BASE_PKG})
+    library = tmp_path / "library"
+    destination = library / "ps4" / "UP9000-CUSA00552.pkg"
+    make(destination.parent, destination.name, BASE_PKG)
+
+    result, = import_rom(download, PS4, library,
+                         previously_imported_paths=[])
+
+    assert not result.ok and "already in the library" in result.reason
 
 
 def test_import_keeps_the_flat_layout_when_switched_off(tmp_path):
@@ -603,15 +658,73 @@ def test_an_update_request_is_cleared_even_when_titles_differ(tmp_path):
     fake = SimpleNamespace(store=store)
     pending = ROMarr._pending_parts(fake, item, PS4)
     # No title match: the fulfilment loop leaves the entry alone.
-    patch = make(tmp_path / "library", "ps4/Bloodborne/update/CUSA03173-patch.pkg", PATCH_PKG)
+    patch = make(tmp_path / "library", "ps4/Bloodborne/update/CUSA03173-patch.pkg",
+                 PATCH_BLOODBORNE_PKG)
     ROMarr._settle_parts(fake, item, PS4, [ImportResult(True, patch)], pending)
     assert store.wanted == []
+
+
+def test_base_import_under_alias_preserves_requested_dlcs(tmp_path):
+    store = Store(tmp_path / "alias-state.json")
+    alias = "Last of Us Remastered, The"
+    store.want(alias, "ps4", parts=("base", "dlc"))
+    item = QueueItem("The Last of Us Remastered", "ps4", "release", 5,
+                     "grabbed", parts=["base"])
+    outcome = ImportResult(True, Path("library/ps4/The Last of Us Remastered/base.pkg"))
+    fake = SimpleNamespace(store=store)
+
+    ROMarr._settle_parts(fake, item, PS4, [outcome],
+                         PendingParts({"base", "dlc"}, True), wanted_game=alias)
+
+    assert [(row.game, row.parts) for row in store.wanted] == [(alias, ["dlc"])]
 
 
 def test_a_game_folder_named_like_a_marker_is_still_the_base(tmp_path):
     path = make(tmp_path, "ps4/Patch Quest/Patch Quest.pkg", b"no header")
     assert imported_role(path, "Patch Quest") == "base"
     assert imported_role(make(tmp_path, "ps4/Patch Quest/dlc/x.pkg", b"no header")) == "dlc"
+    assert file_role("DLC/bonus.pkg", wanted="DLC Quest", platform_slug="ps4") == "dlc"
+    assert file_role("Patch/bonus.pkg", wanted="Patch Quest", platform_slug="ps4") == "update"
+
+
+def test_requested_package_title_routes_an_unlabelled_base_into_its_game_folder(tmp_path):
+    source = download_with(tmp_path, {"Patch Quest.pkg": b"no header"})
+    library = tmp_path / "library"
+    results = import_rom(source, PS4, library, package_folders=True, game_title="Patch Quest")
+    assert results[0].ok
+    assert results[0].destination == library / "ps4" / "Patch Quest" / "Patch Quest.pkg"
+    assert file_role("Patch Quest/base.pkg", platform_slug="ps4", wanted="Patch Quest") == "base"
+
+
+def test_missing_requested_title_does_not_turn_update_into_a_base(tmp_path):
+    source = make(tmp_path / "downloads", "Bloodborne Update 1.09.pkg", b"no header")
+    results = import_rom(source, PS4, tmp_path / "library", package_folders=True)
+    assert results[0].ok
+    assert Path(results[0].destination).parent.name == "update"
+
+
+@pytest.mark.parametrize(("category", "accepted"), [(1180, False), (4050, True)])
+def test_windows_package_title_match_requires_pc_category_evidence(category, accepted):
+    release = Release("Cyberpunk 2077 + Update 2.1", 0, 0, (category,),
+                      "https://nzb.example/get/1", "usenet")
+    verdict = judge(release, "Cyberpunk 2077", resolve("win"), parts=["update"])
+    assert verdict.accepted is accepted, verdict.why()
+
+
+def test_changed_package_scoring_has_frozen_exact_ranking():
+    releases = [
+        Release("Cyberpunk 2077 Update v2.1-GOG", 2 * GB, 30, (4050,), "magnet:?xt=urn:btih:" + "b" * 40, "torrent"),
+        Release("Cyberpunk 2077 v2.1 + All DLCs [FitGirl Repack]", 60 * GB, 30, (4050,), "magnet:?xt=urn:btih:" + "c" * 40, "torrent"),
+        Release("Cyberpunk 2077 [FitGirl Repack]", 55 * GB, 30, (4050,), "magnet:?xt=urn:btih:" + "d" * 40, "torrent"),
+        Release("Cyberpunk 2077 + Update 2.1 + Dark Souls III DLC", 3 * GB, 30, (4050,), "magnet:?xt=urn:btih:" + "e" * 40, "torrent"),
+        Release("Cyberpunk 2077 + Update 2.1", 1 * GB, 30, (1180,), "magnet:?xt=urn:btih:" + "f" * 40, "torrent"),
+        Release("Mount & Blade + DLC Quest [FitGirl Repack]", 12 * GB, 30, (4050,), "magnet:?xt=urn:btih:" + "1" * 40, "torrent"),
+    ]
+    ranked_titles = [r.title for r in sorted(
+        releases, key=lambda r: judge(r, "Cyberpunk 2077", resolve("win"), parts=["update"]).points,
+        reverse=True)]
+    assert ranked_titles == [releases[0].title, releases[1].title, releases[2].title,
+                             releases[4].title, releases[3].title, releases[5].title]
 
 
 @pytest.fixture
@@ -728,6 +841,29 @@ def test_a_manual_grab_without_parts_asks_for_nothing_more(tmp_path):
     assert settle(tmp_path, store, item, [("ps4/Bloodborne/update/p.pkg", PATCH_PKG)]) == []
 
 
+@pytest.mark.parametrize("configured_client", [False, True], ids=["no-client", "client-refuses"])
+@pytest.mark.parametrize("existing_parts", [None, ["dlc"]], ids=["new-wanted", "keep-newer-selection"])
+def test_failed_update_grab_keeps_parts_on_queue_and_wanted(configured_client, existing_parts, tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    pick = Release("Bloodborne + Update 1.09", 1024, 0, (), "https://example.invalid/file", "usenet")
+    if configured_client:
+        class RefusingClient:
+            name = "fake"
+            protocol = "usenet"
+            configured = True
+            def add(self, *args, **kwargs):
+                return False
+        service.clients = [RefusingClient()]
+    else:
+        service.clients = []
+    if existing_parts:
+        service.store.want("Bloodborne", "ps4", parts=existing_parts)
+    result = service._grab_impl(pick, "Bloodborne", "ps4", parts=["update"])
+    assert not result["ok"]
+    assert service.store.queue[-1].parts == ["update"]
+    assert service.store.wanted[0].parts == (existing_parts or ["update"])
+
+
 def test_restored_parts_keep_the_entry_unmonitored(tmp_path):
     store = Store(tmp_path / "s.json")
     store.want("Bloodborne", "ps4", monitored=False, parts=("base", "dlc"))
@@ -775,7 +911,52 @@ def test_an_occupied_title_folder_holding_another_game_is_not_reused(tmp_path):
 def test_a_second_game_joined_by_plus_is_a_compilation():
     verdict = judge(rel("Bloodborne + Update 1.09 + Dark Souls III PS4"), "Bloodborne", PS4)
     assert verdict.verdict == "title does not match 'Bloodborne'"
+    verdict = judge(rel("Bloodborne + Update 1.09 + Dark Souls III DLC PS4"), "Bloodborne", PS4)
+    assert verdict.verdict == "title does not match 'Bloodborne'"
     assert judge(rel("Bloodborne + Update 1.09 + DLC PS4"), "Bloodborne", PS4).accepted
+    assert judge(rel("Bayonetta 2 + Update v1.2.0 NSW-VENOM", GB), "Bayonetta 2",
+                 resolve("switch"), parts=["update"]).accepted
+    assert judge(rel("Cyberpunk 2077 + Update 2.1-RUNE", GB), "Cyberpunk 2077",
+                 resolve("win"), parts=["update"]).accepted
+
+
+def test_ampersand_in_requested_title_is_not_a_package_separator():
+    assert extras_are_parts("Ratchet & Clank + Update 1.09", "Ratchet & Clank")
+    assert not extras_are_parts("Mount & Blade + DLC Quest [FitGirl Repack]", "Mount & Blade")
+    assert judge(rel("Cyberpunk 2077 + Update 2.1 Windows", GB), "Cyberpunk 2077",
+                 resolve("win"), parts=["update"]).accepted
+    assert judge(rel("Cyberpunk 2077 + Update 2.1 MULTi18 Windows", GB), "Cyberpunk 2077",
+                 resolve("win"), parts=["update"]).accepted
+    assert judge(rel("Cyberpunk 2077 + Update 2.1 and All DLCs Windows", GB), "Cyberpunk 2077",
+                 resolve("win"), parts=["update", "dlc"]).accepted
+    assert judge(rel("Cyberpunk 2077 + Update 2.1-TENOKE", GB), "Cyberpunk 2077",
+                 resolve("win"), parts=["update"]).accepted
+
+
+def test_same_switch_game_with_base_and_update_ids_is_not_a_compilation():
+    title = "Bayonetta 2 [01007960049A0000] [01007960049A0800] Switch"
+    assert held_parts(title, "Bayonetta 2", "switch") == {"base", "update"}
+    assert identify(title, "switch") == ("", "")
+
+
+def test_shared_console_formats_need_console_specific_evidence():
+    switch_2 = resolve("switch-2")
+    generic_switch_id = unmarked("Bayonetta 2 [01007960049A0000]", (1000,))
+    explicit_switch_2 = unmarked("Donkey Kong Bananza [040074A01BF12000]")
+    assert not judge(generic_switch_id, "Bayonetta 2", switch_2).accepted
+    assert judge(explicit_switch_2, "Donkey Kong Bananza", switch_2).accepted
+    assert not judge(explicit_switch_2, "Donkey Kong Bananza", resolve("switch")).accepted
+
+    ps5 = resolve("ps5")
+    conflicting_ps4_id = unmarked("Bloodborne.pkg CUSA03173", (1000,))
+    ps5_id = unmarked("Game.pkg PPSA12345")
+    assert not judge(conflicting_ps4_id, "Bloodborne", ps5).accepted
+    assert judge(ps5_id, "Game", ps5).accepted
+
+
+def test_playstation_serial_requires_a_following_delimiter():
+    assert title_id("CUSA12345") == "CUSA12345"
+    assert title_id("CUSA12345X") == ""
 
 
 def test_a_title_id_says_what_a_release_is():
@@ -786,8 +967,90 @@ def test_a_title_id_says_what_a_release_is():
     assert judge(update, "Fire Emblem Fates", threeds, parts=["update"]).accepted
 
 
+@pytest.mark.parametrize(("slug", "title", "game"), [
+    ("3ds", "Fire Emblem Fates [0004000E001B4000] [0004008C001B4000] 3DS", "Fire Emblem Fates"),
+    ("wiiu", "Mario Kart 8 [0005000E10145000] [0005000C10145000] Wii U", "Mario Kart 8"),
+])
+def test_conflicting_title_ids_cannot_fall_back_to_a_base_release(slug, title, game):
+    release = rel(title, GB)
+    assert not judge(release, game, resolve(slug)).accepted
+
+
 @pytest.mark.parametrize("slug, accepted", [("ps4", True), ("ps3", False), ("ps5", False)])
 def test_a_playstation_serial_is_evidence_for_its_own_console_only(slug, accepted):
     release = Release("The Last of Us Remastered [CUSA00552]", 0, 0, (1000,), "https://nzb.example/get/1", "usenet")
     verdict = judge(release, GAME, resolve(slug))
     assert verdict.accepted is accepted, verdict.why()
+
+
+def test_switch_extra_only_ids_do_not_count_as_base_for_ranking():
+    base = rel("Bayonetta 2 [01007960049A0000] Switch", size=4 * GB, seeders=1)
+    update = rel("Bayonetta 2 [01007960049A0800] [01007960049A0800] Switch",
+                 size=4 * GB, seeders=100)
+    dlc = rel("Bayonetta 2 [01007960049A1001] [01007960049A1001] Switch",
+              size=4 * GB, seeders=200)
+
+    assert held_parts(update.title, "Bayonetta 2", "switch") == {"update"}
+    assert held_parts(dlc.title, "Bayonetta 2", "switch") == {"dlc"}
+    assert best_release([update, base], "Bayonetta 2", resolve("switch"),
+                        parts=("base",)) is base
+    assert best_release([dlc, base], "Bayonetta 2", resolve("switch"),
+                        parts=("base",)) is base
+
+
+def test_snes_headered_previously_imported_output_survives_indexed_retry(tmp_path):
+    body = b"z" * 32768
+    payload = b"\x00" * 512 + body
+    download = tmp_path / "downloads"
+    download.mkdir()
+    source = make(download, "Patch Quest.smc", payload)
+    library = tmp_path / "library"
+    first, = import_rom(source, resolve("snes"), library)
+    assert first.ok
+    destination = first.destination
+    duplicate = make(library, "snes/duplicate.smc", body)
+
+    class ExistingIndex:
+        def __len__(self):
+            return 1
+
+        def by_sha1(self, sha1):
+            return SimpleNamespace(path=str(duplicate), platform="snes")
+
+    retried, = import_rom(source, resolve("snes"), library,
+                          hash_index=ExistingIndex(),
+                          previously_imported_paths=[str(destination)])
+    assert retried.ok
+    assert retried.import_method == "already-published-for-this-queue-item"
+    assert retried.sha1 != retried.physical_sha1
+    assert retried.physical_sha1 == hashlib.sha1(payload).hexdigest()
+
+
+def test_retry_destination_read_error_is_reported_and_other_output_continues(
+        tmp_path, monkeypatch):
+    download = tmp_path / "downloads"
+    download.mkdir()
+    make(download, "A.smc", b"a" * 32768)
+    make(download, "B.smc", b"b" * 32768)
+    library = tmp_path / "library"
+    first = import_rom(download, resolve("snes"), library)
+    first_paths = {Path(result.destination).name: result.destination for result in first}
+    retry_path = first_paths["A.smc"]
+    next_path = first_paths["B.smc"]
+    Path(next_path).unlink()
+
+    original_open = Path.open
+
+    def fail_recorded_destination(path, *args, **kwargs):
+        if path == retry_path and args and args[0] == "rb":
+            raise OSError("simulated destination read failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_recorded_destination)
+    retried = import_rom(download, resolve("snes"), library,
+                         previously_imported_paths=[str(retry_path)])
+
+    failed = next(result for result in retried if result.destination == retry_path)
+    continued = next(result for result in retried if result.destination == next_path)
+    assert not failed.ok and "could not be verified" in failed.reason
+    assert continued.ok

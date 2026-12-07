@@ -2088,9 +2088,9 @@ RENDER.hub=async()=>{
           ?'Set by COMPRESSATORIUM_URL ('+esc(cm.url||'')+'); the environment wins over these fields.'
           :cm.configured?'Batch decompression sends disc images to '+esc(cm.url||'')+'.'
           :'Set the address of your Compressatorium container to let batch decompression use it.')
-        +' Mount your library into it at the same path ROMarr uses.</p>'
+        +' Mount your library into it at the same path ROMarr uses. API keys require HTTPS; ROMarr will not send a key over HTTP.</p>'
         +'<form id="cm-form" autocomplete="off">'
-        +'<div class="row"><input id="cm-url" type="url" placeholder="http://compressatorium:8080" '
+        +'<div class="row"><input id="cm-url" type="url" placeholder="https://compressatorium.example" '
         +'maxlength="2048" value="'+esc(cm.source==='plugin'?(cm.url||''):'')+'">'
         +'<input id="cm-key" type="password" placeholder="'+(cm.api_key_set?'API key saved':'API key (optional)')+'" '
         +'autocomplete="new-password" maxlength="4096"></div>'
@@ -3530,7 +3530,8 @@ RENDER.missing=async()=>{
     if(typed===null)return;
     x.disabled=true;
     const r=await j('/api/v1/wanted/preferred-group',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({game:x.dataset.groupGame,platform:x.dataset.groupPlatform,group:typed})});
+      body:JSON.stringify({game:x.dataset.groupGame,platform:x.dataset.groupPlatform,group:typed})})
+      .catch(()=>({ok:false,error:'Could not set the group'}));
     if(version!==pageVersion||activePage!=='missing')return;
     if(r.ok) go('missing'); else {x.disabled=false; toast(r.error||'Could not set the group');}
   });
@@ -5218,7 +5219,8 @@ function chatConfirmCard(ev,version){
     +`<div class="row" style="margin-top:8px;gap:8px"><button class="btn" data-chat-ok>Confirm</button>`
     +`<button class="btn ghost" data-chat-no>Cancel</button></div></div>`,'chat-confirm');
   if(!card) return;
-  const answer=approve=>{card.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const answer=approve=>{if(CHAT_BUSY||!chatCurrent(version)) return;
+    card.querySelectorAll('button').forEach(b=>b.disabled=true);
     chatSend('/api/v1/chat/confirm',{id:ev.id,approve},version);};
   card.querySelector('[data-chat-ok]').onclick=()=>answer(true);
   card.querySelector('[data-chat-no]').onclick=()=>answer(false);
@@ -5271,7 +5273,7 @@ async function chatSend(url,payload,version){
       }
       const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
     }
-  }catch(err){chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
+  }catch(err){if(chatCurrent(version)) chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
   finally{CHAT_BUSY=false; const s=$('#chat-send'); if(s) s.disabled=false;}
 }
 function chatForm(){

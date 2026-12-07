@@ -61,7 +61,7 @@ class _Session:
 def _client(routes, api_key=""):
     session = _Session(routes)
     return CompressatoriumClient(
-        CompressatoriumConfig(base_url="http://comp:8080", api_key=api_key),
+        CompressatoriumConfig(base_url="https://comp:8443", api_key=api_key),
         session=session), session
 
 
@@ -74,6 +74,17 @@ def test_available_tools_reads_the_available_list():
 
     assert client.available_tools() == frozenset({"chdman", "dolphin"})
     assert session.calls[0][2]["headers"] == {"Authorization": "Bearer tok"}
+
+
+def test_api_key_is_not_sent_to_an_http_service():
+    session = _Session({("GET", "/api/tools"): _Response(200, {"available": []})})
+    client = CompressatoriumClient(
+        CompressatoriumConfig(base_url="http://comp:8080", api_key="secret"),
+        session=session)
+
+    client.available_tools()
+
+    assert session.calls[0][2]["headers"] == {}
 
 
 def test_a_release_without_the_tool_route_is_not_gated():

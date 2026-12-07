@@ -286,6 +286,7 @@ class ImportResult:
     import_method: str = ""
     fallback_reason: str = ""
     sha1: str = ""
+    physical_sha1: str = ""
 
 
 def is_safe_name(name: str, root: Path) -> bool:
@@ -514,6 +515,11 @@ class _BsdtarSource(_Source):
         out = self._run(self._list_command(), text=True, encoding=self._list_encoding)
         return [n for n in self._list(out.stdout)
                 if n and not n.endswith("/") and is_safe_name(n, self.path.parent)]
+
+    def all_member_names(self) -> list[str]:
+        """List every file member, including names refused as unsafe."""
+        out = self._run(self._list_command(), text=True, encoding=self._list_encoding)
+        return [n for n in self._list(out.stdout) if n and not n.endswith("/")]
 
     def read(self, name):
         data = self._run(self._extract_command(name)).stdout
@@ -1486,7 +1492,8 @@ def _digital_set_name(download: Path) -> str:
 
 
 def package_routes(source, sets, platform, target_dir: Path, title: str,
-                   roles: dict[str, str] | None = None) -> dict[str, str] | None:
+                   roles: dict[str, str] | None = None,
+                   requested_title: str = "") -> dict[str, str] | None:
     """Game-folder destinations for one download's game packages, or None.
 
     Each package's role (base, update, DLC) comes from the best evidence the
@@ -1504,7 +1511,8 @@ def package_routes(source, sets, platform, target_dir: Path, title: str,
     packages = []
     for group in sets:
         header = game_packages.header_of(source, platform.slug, group.primary)
-        role, family = game_packages.describe_package(group.primary, platform.slug, header)
+        role, family = game_packages.describe_package(
+            group.primary, platform.slug, header, wanted=requested_title)
         role = (roles or {}).get(group.primary) or role
         if role == "additional-game":
             role = game_packages.BASE   # a second game: never grouped with the first
@@ -1552,7 +1560,14 @@ def publish_staged(staged: Path, destination: Path, overwrite: bool) -> None:
         try:
             os.link(staged, destination)
         except OSError as exc:
-            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
+            # Windows reports a denied hard-link operation as
+            # ERROR_ACCESS_DENIED (winerror 5 / errno EACCES) on filesystems
+            # or accounts that do not permit hardlinks. A same-volume rename
+            # still provides atomic, no-clobber publication there.
+            windows_link_unavailable = (
+                os.name == "nt" and getattr(exc, "winerror", None) == 5)
+            if (exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS)
+                    and not windows_link_unavailable):
                 raise
             if os.name == "nt":
                 # Windows rename refuses an existing destination atomically.
@@ -1588,7 +1603,8 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                member_paths: list[Path] | None = None,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
-               disc_client=None) -> list[ImportResult]:
+               expected_destinations: dict[str, str] | None = None,
+               previously_imported_paths=(), disc_client=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -1644,7 +1660,10 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             requested_game=requested_game, catalog_platforms=catalog_platforms,
             hash_index=hash_index, duplicate_roots=duplicate_roots,
             switch_extras=switch_extras, package_folders=package_folders,
-            game_title=game_title, package_roles=package_roles, disc_client=disc_client)
+            game_title=game_title, package_roles=package_roles,
+            expected_destinations=expected_destinations,
+            previously_imported_paths=previously_imported_paths,
+            disc_client=disc_client)
     finally:
         source.close()
 
@@ -1658,7 +1677,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             requested_game=None, catalog_platforms=None,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
-                            package_roles=None, disc_client=None):
+                            package_roles=None, expected_destinations=None,
+                            previously_imported_paths=(), disc_client=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     if selected_primaries is not None:
         selected = set(selected_primaries)
@@ -1702,7 +1722,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             source, chosen_sets, platform,
             platform_dir(library_root, platform, layout=layout, translation=translation,
                          platform_folders=platform_folders),
-            package_title(download, game_title), roles=package_roles)
+            package_title(download, game_title), roles=package_roles,
+            requested_title=game_title)
     destinations = {}
     file_destinations = {}
     destination_parents = {}
@@ -1729,19 +1750,6 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 verification=verdict))
             continue
 
-        if hash_index is not None and len(hash_index) and not chosen.is_multi_file:
-            try:
-                hashes = source.hash(chosen.primary, suffix="")
-                reason = duplicate_reason(hash_index, (hashes or {}).get("sha1", ""),
-                                          duplicate_roots or (library_root,),
-                                          suffix=Path(chosen.primary).suffix, published=published_hashes)
-            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
-                results.append(ImportResult(False, None, f"duplicate check failed: {exc}", verification=verdict))
-                continue
-            if reason:
-                results.append(ImportResult(False, None, reason, verification=verdict))
-                continue
-
         target_dir = platform_dir(library_root, platform,
                                   layout=layout, translation=translation,
                                   platform_folders=platform_folders)
@@ -1763,16 +1771,25 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             elif folder_routes is not None:
                 # A reviewed import keeps the name the person confirmed; a DAT
                 # rename would write somewhere the review never showed.
-                name = Path(chosen.primary).name if package_roles else destination.name
+                name = (Path(chosen.primary.replace("\\", "/")).name
+                        if package_roles else destination.name)
                 destination = target_dir / folder_routes[chosen.primary] / name
                 attached[destination] = target_dir
             # Libraries without RomM game folders still attach Switch extras
             # to a game folder that already exists.
             elif switch_extras and platform.slug in ATTACH_PLATFORMS:
-                attach = switch_attach_dir(Path(chosen.primary).name, target_dir)
+                attach = switch_attach_dir(
+                    Path(chosen.primary.replace("\\", "/")).name, target_dir)
                 if attach is not None:
                     destination = attach / destination.name
                     attached[destination] = target_dir
+        if expected_destinations is not None:
+            expected = expected_destinations.get(chosen.primary)
+            if expected is None or Path(expected) != destination:
+                results.append(ImportResult(
+                    False, destination,
+                    "actual import destination differs from the reviewed destination; review the bundle again"))
+                continue
         destination_keys = {Path(str(destination).casefold())}
         if not chosen.is_multi_file and bundle_routes is not None:
             destination_keys.add(Path(str(destination.parent.resolve() / destination.name).casefold()))
@@ -1794,6 +1811,11 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 destination_parents[parent] = chosen.primary
         planned.append((chosen, verdict, destination))
 
+    if expected_destinations is not None and (
+            results or {group.primary for group, _, _ in planned} != set(expected_destinations)):
+        return [ImportResult(False, None,
+                             "could not reproduce the complete reviewed import plan; review the bundle again")]
+
     for chosen, verdict, destination in planned:
         if isinstance(source, _PathSource):
             source.transfers = {}
@@ -1810,8 +1832,40 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 continue
             name = destination.name
             if destination.exists() and (not overwrite or destination.stat().st_size == 0):
+                if str(destination) in previously_imported_paths and destination.is_file():
+                    physical_sha1 = ""
+                    try:
+                        source_hashes = source.hash(chosen.primary, suffix=destination.suffix)
+                        with destination.open("rb") as published:
+                            existing_sha1 = hash_stream(published, suffix=destination.suffix)["sha1"]
+                            published.seek(0)
+                            physical_sha1 = stream_sha1(published)
+                    except OSError as exc:
+                        results.append(ImportResult(
+                            False, destination,
+                            f"previously imported output could not be verified: {exc}",
+                            verification=verdict))
+                        continue
+                    if source_hashes and source_hashes.get("sha1") == existing_sha1:
+                        results.append(ImportResult(
+                            True, destination, verification=verdict, sha1=existing_sha1,
+                            physical_sha1=physical_sha1,
+                            import_method="already-published-for-this-queue-item"))
+                        continue
                 results.append(ImportResult(False, destination, _existing_destination(destination)))
                 continue
+            if hash_index is not None and len(hash_index) and not chosen.is_multi_file:
+                try:
+                    hashes = source.hash(chosen.primary, suffix="")
+                    reason = duplicate_reason(hash_index, (hashes or {}).get("sha1", ""),
+                                              duplicate_roots or (library_root,),
+                                              suffix=Path(chosen.primary).suffix, published=published_hashes)
+                except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
+                    results.append(ImportResult(False, destination, f"duplicate check failed: {exc}", verification=verdict))
+                    continue
+                if reason:
+                    results.append(ImportResult(False, destination, reason, verification=verdict))
+                    continue
             try:
                 with tempfile.TemporaryDirectory(prefix=".romarr-import-", dir=target_dir) as staging:
                     staged = Path(staging) / name

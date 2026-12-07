@@ -172,8 +172,20 @@ try {
     foreach ($image in $iconImages) { $writer.Write($image) }
 } finally { $writer.Dispose(); $iconStream.Dispose() }
 
-& dotnet publish (Join-Path $repo 'desktop\windows\ROMarr.Desktop.csproj') --configuration Release --runtime win-x64 --self-contained true --output $bundle "-p:Version=$Version" "-p:InformationalVersion=$Version" '-p:DebugType=None' '-p:DebugSymbols=false' "-p:ApplicationIcon=$iconPath"
-if ($LASTEXITCODE -ne 0) { throw 'The native desktop application did not publish.' }
+Push-Location $repo
+try {
+    # Resolve the SDK and publish from the same directory so global.json, when
+    # present, selects the same SDK for both commands.
+    $dotnetVersion = (@(& dotnet --version 2>&1 | ForEach-Object { "$_" }) -join '').Trim()
+    $dotnetVersionExit = $LASTEXITCODE
+    if ($dotnetVersionExit -ne 0 -or $dotnetVersion -notmatch '^10\.') {
+        throw "Could not identify the .NET 10 SDK selected for publish (exit $dotnetVersionExit; output '$dotnetVersion')."
+    }
+    & dotnet publish (Join-Path $repo 'desktop\windows\ROMarr.Desktop.csproj') --configuration Release --runtime win-x64 --self-contained true --output $bundle "-p:Version=$Version" "-p:InformationalVersion=$Version" '-p:DebugType=None' '-p:DebugSymbols=false' "-p:ApplicationIcon=$iconPath"
+    if ($LASTEXITCODE -ne 0) { throw 'The native desktop application did not publish.' }
+} finally {
+    Pop-Location
+}
 if (-not (Test-Path -LiteralPath (Join-Path $bundle 'ROMarr.exe'))) { throw 'ROMarr.exe is missing.' }
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $bundle 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'README.md') -Destination (Join-Path $bundle 'README.md')

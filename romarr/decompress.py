@@ -46,8 +46,11 @@ operator can see the blast radius before authorising a destructive one.
 
 from __future__ import annotations
 
+import filecmp
 import logging
 import os
+import shutil
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -62,6 +65,7 @@ from .compressatorium import (
 )
 from .dat import BAD_DUMP, UNKNOWN, VERIFIED, DatIndex, hash_file
 from .library import rar_sets
+from .selection import _cue_and_gdi_names
 
 log = logging.getLogger(__name__)
 
@@ -124,11 +128,12 @@ class DecompressItem:
     plan_note: str = ""          # why a file is extracted locally
     volumes: list[str] = field(default_factory=list)
     output_files: list[str] = field(default_factory=list)
+    service_output_dir: str = field(default="", repr=False)
     dat_match: str = ""          # verified | bad-dump | unknown | ""
     dat_detail: str = ""
     error: str = ""
     deleted: bool = False
-    #: (device, inode, size, mtime_ns) of each original as it was before any
+    #: (device, inode, size, mtime_ns, ctime_ns) of each original before work
     #: work started; deletion only removes a file that still matches.
     identities: dict = field(default_factory=dict, repr=False)
     #: Archive members that were not extracted; the original is then kept.
@@ -287,26 +292,108 @@ def _cue_tracks(path: Path) -> tuple[Path, ...]:
     return tuple(tracks)
 
 
-def _output_files(output_path: str, reported: tuple[str, ...] = ()) -> list[str]:
-    """Find the job outputs, including tracks named by generated CUE sheets."""
+
+def _output_files(output_path: str, published_files=()) -> list[str]:
+    """Every regular file this job published.
+
+    Directory outputs are enumerated within the isolated job directory. A
+    file-shaped CUE/GDI output may include only its referenced tracks from that
+    same directory; unrelated neighboring files are never part of the result.
+    """
     if not output_path:
         return []
     out = Path(output_path)
-    root = (out if out.is_dir() else out.parent).resolve()
-    if reported:
-        paths = [Path(p) if Path(p).is_absolute() else root / p for p in reported]
-        if any(not p.resolve().is_relative_to(root) for p in paths):
+    if out.is_symlink():
+        return []
+    published: set[Path] = set()
+    destination = (out if out.is_dir() else out.parent).resolve()
+    for value in published_files:
+        if isinstance(value, (str, Path)) and not Path(value).resolve().is_relative_to(destination):
             raise ValueError("conversion reported an output outside its destination")
-        if not out.is_dir():
-            paths.insert(0, out)
+    if out.is_file():
+        files = [out]
+        job_root = out.parent.resolve()
+        if isinstance(published_files, (list, tuple)):
+            for value in published_files:
+                if not isinstance(value, (str, Path)):
+                    continue
+                candidate = Path(value)
+                if candidate.is_symlink() or not candidate.is_file():
+                    return []
+                try:
+                    resolved = candidate.resolve(strict=True)
+                    resolved.relative_to(job_root)
+                except (OSError, ValueError):
+                    continue
+                published.add(resolved)
     elif out.is_dir():
-        paths = sorted(p for p in out.rglob("*") if p.is_file() and not p.is_symlink())
+        job_root = out.resolve()
+        files = []
+        for candidate in out.rglob("*"):
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                resolved = candidate.resolve(strict=True)
+                resolved.relative_to(job_root)
+            except (OSError, ValueError):
+                return []
+            files.append(resolved)
     else:
-        paths = [out]
-    for path in tuple(paths):
-        if path.suffix.lower() == ".cue" and path.is_file():
-            paths.extend(_cue_tracks(path))
-    return list(dict.fromkeys(str(p.absolute()) for p in paths))
+        return []
+    expanded = {p.resolve() for p in files}
+    sheets = [p for p in files if p.suffix.casefold() in (".cue", ".gdi")]
+    for sheet in sheets:
+        try:
+            names = _cue_and_gdi_names(sheet.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return []
+        if not names:
+            return []
+        root = sheet.parent.resolve()
+        for name in names:
+            relative = Path(name.replace("\\", "/"))
+            if relative.is_absolute() or ":" in name:
+                return []
+            target = (root / relative).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                return []
+            if not target.is_file():
+                return []
+            if target not in expanded:
+                if target not in published:
+                    return []
+                files.append(target)
+                expanded.add(target)
+    return sorted(str(p) for p in expanded)
+
+def _disc_outputs_complete(files: list[str]) -> bool:
+    """Require every CUE/GDI track to be among this extraction's published files."""
+    published = {Path(value).resolve() for value in files}
+    for value in files:
+        sheet = Path(value)
+        if sheet.suffix.casefold() not in (".cue", ".gdi"):
+            continue
+        try:
+            names = _cue_and_gdi_names(sheet.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return False
+        if not names:
+            return False
+        root = sheet.parent.resolve()
+        for name in names:
+            relative = Path(name.replace("\\", "/"))
+            if relative.is_absolute() or ":" in name:
+                return False
+            target = (root / relative).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                return False
+            if target not in published or not target.is_file():
+                return False
+    return True
 
 
 def _second_opinion(fpath: str,
@@ -393,6 +480,26 @@ def _verify_outputs(files: list[str], dats: DatIndex,
     return worst, "; ".join(details)
 
 
+def _outputs_locally_verified(files: list[str], dats: DatIndex | None) -> bool:
+    """Require fresh local DAT hashes before any destructive source cleanup.
+
+    A service-side identification response can help explain an output, but
+    does not expose enough evidence here to authorize deletion. Rehash every
+    output at the deletion boundary so changed or missing files cannot inherit
+    an earlier verification result.
+    """
+    if not files or dats is None or not dats.dats:
+        return False
+    for fpath in files:
+        path = Path(fpath)
+        try:
+            if not path.is_file() or dats.lookup(**hash_file(path)).status != VERIFIED:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 # ----------------------------------------------------------------- engines --
 
 def _skip(item: DecompressItem, report: DecompressReport, reason: str) -> None:
@@ -450,17 +557,34 @@ def _gate_on_tools(client: CompressatoriumClient,
 
 def _submit_jobs(client: CompressatoriumClient, items: list[DecompressItem],
                  output_dir: str | Path | None, report: DecompressReport) -> None:
-    """Submit one job per item; the service works on them in the background."""
+    """Submit one job per item into an isolated output directory.
+
+    Compressatorium reports one output_path. A unique directory lets ROMarr
+    prove which adjacent tracks belong to that job without trusting unrelated
+    files that happened to be beside the descriptor before it ran.
+    """
     # Per-file jobs rather than /api/jobs/batch: the batch route takes ONE
     # mode for every file in the call, and a real library mixes CHD, RVZ,
     # 7z and NSZ in one directory. Grouping by mode to use the batch route
     # would buy one HTTP call per group and cost the per-file error
     # reporting that makes a failed batch diagnosable.
     for item in items:
+        output_root = Path(output_dir) if output_dir else Path(item.source).parent
+        try:
+            output_root.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(
+                prefix=f"{decompress_local.STAGING_PREFIX}service-",
+                dir=output_root))
+        except OSError as exc:
+            item.status = "failed"
+            item.error = f"could not prepare isolated service output directory: {exc}"
+            report.failed += 1
+            continue
+        item.service_output_dir = str(staging)
         result: JobResult = client.submit_job(
             file_path=item.source,
             mode=item.mode,
-            output_dir=str(output_dir) if output_dir else None,
+            output_dir=str(staging),
             duplicate_action="skip",
         )
         if not result.job_id:
@@ -489,6 +613,82 @@ def _wait_for_jobs(client: CompressatoriumClient, items: list[DecompressItem],
             _record_job(item, final.get(item.job_id), job_timeout, report)
 
 
+def _publish_service_outputs(item: DecompressItem) -> None:
+    """Publish one isolated service result beside its source or in output_dir.
+
+    Files are linked without clobbering when the filesystem permits it. A
+    verified exclusive copy is the fallback for filesystems without hard links.
+    Partial publication is rolled back only for destination inodes created here.
+    """
+    stage = Path(item.service_output_dir).resolve(strict=True)
+    output_root = stage.parent
+    planned: list[tuple[Path, Path]] = []
+    for name in item.output_files:
+        source = Path(name).resolve(strict=True)
+        try:
+            relative = source.relative_to(stage)
+        except ValueError as exc:
+            raise OSError(f"service output escaped its isolated directory: {name}") from exc
+        destination = output_root / relative
+        current = output_root
+        for part in relative.parent.parts:
+            current = current / part
+            if current.is_symlink():
+                raise OSError(f"publication parent is a symlink: {current}")
+        try:
+            destination.resolve().relative_to(output_root.resolve())
+        except ValueError as exc:
+            raise OSError(f"service output destination escaped output root: {destination}") from exc
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"output already exists: {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        current = output_root
+        for part in relative.parent.parts:
+            current = current / part
+            if current.is_symlink():
+                raise OSError(f"publication parent became a symlink: {current}")
+        planned.append((source, destination))
+
+    created: list[tuple[Path, tuple[int, int]]] = []
+    try:
+        for source, destination in planned:
+            try:
+                os.link(source, destination)
+                stat = os.lstat(destination)
+                created.append((destination, (stat.st_dev, stat.st_ino)))
+            except OSError as link_error:
+                if destination.exists() or destination.is_symlink():
+                    raise FileExistsError(f"output already exists: {destination}") from link_error
+                try:
+                    with source.open("rb") as src, destination.open("xb") as dst:
+                        stat = os.fstat(dst.fileno())
+                        created.append((destination, (stat.st_dev, stat.st_ino)))
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                    if not filecmp.cmp(source, destination, shallow=False):
+                        raise OSError(f"published copy did not match {source.name}")
+                except OSError:
+                    raise
+        item.output_files = [str(destination) for _, destination in planned]
+    except OSError:
+        for destination, identity in reversed(created):
+            try:
+                stat = os.lstat(destination)
+                if (stat.st_dev, stat.st_ino) == identity:
+                    destination.unlink()
+            except OSError:
+                pass
+        raise
+
+    try:
+        shutil.rmtree(stage)
+        item.service_output_dir = ""
+    except OSError as exc:
+        log.warning("decompress: published outputs but could not remove staging directory %s: %s",
+                    stage, exc)
+
+
 def _record_job(item: DecompressItem, status: JobResult | None,
                 job_timeout: int, report: DecompressReport) -> None:
     if status is None:
@@ -496,13 +696,58 @@ def _record_job(item: DecompressItem, status: JobResult | None,
         item.error = "job vanished from the service"
         report.failed += 1
     elif status.status == COMPLETED:
-        try:
-            item.output_files = _output_files(status.output_path, status.output_files)
-        except (OSError, ValueError) as err:
+        stage = Path(item.service_output_dir).resolve() if item.service_output_dir else None
+        output = Path(status.output_path)
+        if stage is not None:
+            if not output.is_absolute():
+                output = stage / output
+            try:
+                resolved_output = output.resolve(strict=True)
+                resolved_output.relative_to(stage)
+            except (OSError, ValueError):
+                item.status = "failed"
+                item.error = "completed job output is missing or outside its isolated output directory"
+                report.failed += 1
+                log.warning("decompress: job %s returned an output outside its isolated directory",
+                            item.job_id)
+                return
+            output_root = resolved_output if resolved_output.is_dir() else resolved_output.parent
+            published_files = []
+            for candidate in output_root.rglob("*"):
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                try:
+                    candidate.resolve(strict=True).relative_to(stage)
+                except (OSError, ValueError):
+                    continue
+                published_files.append(str(candidate))
+            item.output_files = _output_files(str(resolved_output), published_files)
+        else:
+            try:
+                output_root = output if output.is_dir() else output.parent
+                reported = tuple(str(path if path.is_absolute() else output_root / path)
+                                 for path in map(Path, status.output_files or ()))
+                item.output_files = _output_files(status.output_path, reported)
+            except (OSError, ValueError) as err:
+                item.status = "failed"
+                item.error = f"could not inspect conversion outputs: {err}"
+                report.failed += 1
+                return
+        if not item.output_files:
             item.status = "failed"
-            item.error = f"could not inspect conversion outputs: {err}"
+            item.error = "completed job produced no usable output files"
             report.failed += 1
+            log.warning("decompress: job %s completed without usable outputs", item.job_id)
             return
+        if stage is not None:
+            try:
+                _publish_service_outputs(item)
+            except OSError as exc:
+                item.status = "failed"
+                item.error = f"could not publish complete service output set: {exc}"
+                report.failed += 1
+                log.warning("decompress: job %s: %s", item.job_id, item.error)
+                return
         item.status = "decompressed"
         report.decompressed += 1
         log.info("decompress: job %s completed -> %d file(s)",
@@ -517,7 +762,7 @@ def _record_job(item: DecompressItem, status: JobResult | None,
         item.status = "failed"
         item.error = (f"job ended as {status.status!r}"
                       if status.status == CANCELLED else
-                      f"still {status.status} after {job_timeout}s")
+                      f"still {status.status!r} after {job_timeout}s")
         report.failed += 1
         log.warning("decompress: job %s: %s", item.job_id, item.error)
 
@@ -540,6 +785,12 @@ def _run_local(items: list[DecompressItem], output_dir: str | Path | None,
             report.failed += 1
             log.warning("decompress: could not extract %s: %s",
                         source.name, result.error)
+            continue
+        if not _disc_outputs_complete(result.output_files):
+            item.status = "failed"
+            item.error = "local extraction did not publish a complete CUE/GDI set"
+            report.failed += 1
+            log.warning("decompress: %s", item.error)
             continue
         item.status = "decompressed"
         item.output_files = result.output_files
@@ -595,7 +846,7 @@ def _identity(path: Path):
         st = os.lstat(path)
     except OSError:
         return None
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
 def _originals(item: DecompressItem) -> list[Path]:
@@ -614,6 +865,30 @@ def _record_identities(items: list[DecompressItem]) -> None:
         item.identities = {str(p): _identity(p) for p in _originals(item)}
 
 
+def _restore_aside(aside: Path, original: Path) -> bool:
+    """Restore a renamed original without clobbering a concurrent file."""
+    try:
+        os.link(aside, original)
+    except OSError as err:
+        # On Windows, hard links can be denied even when same-volume rename is
+        # permitted. os.rename refuses an existing destination on that host,
+        # preserving the no-clobber rollback guarantee.
+        if os.name == "nt" and getattr(err, "winerror", None) == 5:
+            try:
+                os.rename(aside, original)
+                return True
+            except OSError:
+                return False
+        return False
+    try:
+        os.unlink(aside)
+    except OSError:
+        # Both paths still name the same original bytes. The caller reports
+        # that the aside remains so recovery is visible.
+        return False
+    return True
+
+
 def _delete_if_unchanged(path: Path, expected) -> str:
     """Delete `path` only if it is still the file that was extracted.
 
@@ -624,6 +899,8 @@ def _delete_if_unchanged(path: Path, expected) -> str:
     """
     if not expected:
         return f"{path.name}: not seen before extraction, kept"
+    if _identity(path) != list(expected):
+        return f"{path.name}: changed since it was extracted, kept"
     aside = path.with_name(f".{path.name}.romarr-deleting-{uuid.uuid4().hex[:8]}")
     try:
         os.rename(path, aside)
@@ -631,48 +908,173 @@ def _delete_if_unchanged(path: Path, expected) -> str:
         return "missing"
     except OSError as err:
         return f"{path.name}: {err}"
-    if _identity(aside) != list(expected):
-        try:  # put it back, never over a file that took the name meanwhile
-            os.link(aside, path)
-            os.unlink(aside)
+    # rename changes ctime on POSIX. The complete snapshot was checked just
+    # before the atomic move; after it, require the same inode and content-size
+    # metadata while allowing the rename's ctime update.
+    moved = _identity(aside)
+    if moved is None or moved[:4] != list(expected)[:4]:
+        if _restore_aside(aside, path):
             return f"{path.name}: changed since it was extracted, kept"
-        except OSError:
-            return f"{path.name}: changed since it was extracted, kept as {aside.name}"
+        return f"{path.name}: changed since it was extracted, kept as {aside.name}"
     try:
         os.unlink(aside)
     except OSError as err:
-        try:
-            os.link(aside, path)
-            os.unlink(aside)
-        except OSError:
-            pass
+        _restore_aside(aside, path)
         return f"{path.name}: {err}"
     return ""
 
 
+def _backup_rar_set(paths: list[Path], identities: dict[str, Any]) -> tuple[Path, dict[Path, Path]]:
+    """Make verified rollback copies before deleting any split-set volume."""
+    parents = {path.parent.resolve() for path in paths}
+    if len(parents) != 1:
+        raise OSError("RAR volumes are not in one directory")
+    parent = next(iter(parents))
+    backup_dir = Path(tempfile.mkdtemp(prefix=".romarr-rar-rollback-", dir=parent))
+    backups: dict[Path, Path] = {}
+    try:
+        for path in paths:
+            expected = identities.get(str(path))
+            if not expected or _identity(path) != list(expected):
+                raise OSError(f"{path.name} changed since it was extracted")
+            backup = backup_dir / path.name
+            # A hard link increments the source inode's link count and changes
+            # ctime on POSIX, invalidating the recorded identity. Independent
+            # copies keep the source metadata stable for the cleanup check.
+            shutil.copyfile(path, backup)
+            if (hash_file(path) != hash_file(backup)
+                    or _identity(path) != list(expected)):
+                raise OSError(f"could not verify rollback copy of {path.name}")
+            backups[path] = backup
+        return backup_dir, backups
+    except BaseException:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+
+
+def _restore_backup(backup: Path, original: Path) -> bool:
+    """Restore a deleted volume without replacing a concurrent file."""
+    try:
+        os.link(backup, original)
+    except OSError as err:
+        if os.name == "nt" and getattr(err, "winerror", None) == 5:
+            try:
+                os.rename(backup, original)
+                return True
+            except OSError:
+                return False
+        try:
+            # O_EXCL is the portable no-clobber fallback when hard links are
+            # unavailable. A failed partial copy is removed only if we created it.
+            created_identity = None
+            with backup.open("rb") as source, original.open("xb") as target:
+                before = os.fstat(target.fileno())
+                created_identity = (before.st_dev, before.st_ino)
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+            return True
+        except OSError:
+            if created_identity is not None:
+                try:
+                    current = os.lstat(original)
+                    if (current.st_dev, current.st_ino) == created_identity:
+                        original.unlink()
+                except OSError:
+                    pass
+            return False
+    try:
+        backup.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def _delete_originals(items: list[DecompressItem],
-                      report: DecompressReport) -> None:
+                      report: DecompressReport,
+                      dats: DatIndex | None) -> None:
     """Delete each verified item's original: its file, or every RAR volume."""
     for item in items:
         if item.status != "verified" or item.dat_match != VERIFIED:
             continue
+        if not _outputs_locally_verified(item.output_files, dats):
+            item.status = "kept"
+            item.dat_match = UNKNOWN
+            item.dat_detail = (
+                (item.dat_detail + "; ") if item.dat_detail else ""
+            ) + "outputs lack a fresh local DAT hash match; original kept"
+            report.verified -= 1
+            report.kept += 1
+            log.warning("decompress: kept original %s because outputs were "
+                        "not freshly verified against local DATs",
+                        Path(item.source).name)
+            continue
         if item.skipped_members:
+            item.status = "kept"
             item.error = ("original kept: some members could not be extracted safely: "
                           + ", ".join(item.skipped_members[:5]))
+            report.verified -= 1
+            report.kept += 1
             log.warning("decompress: kept %s: %s", Path(item.source).name, item.error)
             continue
         failures = []
         removed = 0
-        for path in _originals(item):
+        removed_paths: list[Path] = []
+        originals = _originals(item)
+        backup_dir = None
+        backups = {}
+        if len(originals) > 1:
+            try:
+                backup_dir, backups = _backup_rar_set(originals, item.identities)
+            except OSError as err:
+                item.status = "kept"
+                item.error = f"split RAR set kept; rollback copy failed: {err}"
+                report.verified -= 1
+                report.kept += 1
+                log.warning("decompress: %s", item.error)
+                continue
+            if not _outputs_locally_verified(item.output_files, dats):
+                shutil.rmtree(backup_dir, ignore_errors=True)
+                item.status = "kept"
+                item.dat_match = UNKNOWN
+                item.error = "split RAR outputs changed during backup; originals kept"
+                report.verified -= 1
+                report.kept += 1
+                log.warning("decompress: %s", item.error)
+                continue
+        for path in originals:
             outcome = _delete_if_unchanged(path, item.identities.get(str(path)))
             if outcome == "missing":
-                continue
+                failures.append(f"{path.name}: changed or disappeared before cleanup")
+                break
             if outcome:
                 failures.append(outcome)
                 log.warning("decompress: kept %s", outcome)
                 # The rest of the set stays together, first volume included.
                 break
             removed += 1
+            removed_paths.append(path)
+        if failures and backups:
+            restore_failures = []
+            for path in removed_paths:
+                if not _restore_backup(backups[path], path):
+                    restore_failures.append(str(backups[path]))
+            if restore_failures:
+                item.error = ("could not delete original set; recovery copies "
+                              "remain at " + ", ".join(restore_failures))
+            else:
+                item.error = "could not delete original set; all removed volumes restored"
+            if not restore_failures:
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            item.status = "kept"
+            report.verified -= 1
+            report.kept += 1
+            continue
+        if backup_dir is not None:
+            try:
+                shutil.rmtree(backup_dir)
+            except OSError as err:
+                item.error = f"originals deleted; rollback copies remain at {backup_dir}: {err}"
         if failures:
             item.error = "could not delete original: " + "; ".join(failures)
         if removed and not failures:
@@ -781,7 +1183,7 @@ def run_batch(
     _verify_all(items, dats, client, report)
 
     if can_delete:
-        _delete_originals(items, report)
+        _delete_originals(items, report, dats)
     elif any(it.status == "verified" for it in items):
         log.info("decompress: %d file(s) verified but originals kept "
                  "(deletion not authorised)",

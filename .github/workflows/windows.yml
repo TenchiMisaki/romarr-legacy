@@ -1,15 +1,22 @@
 name: Windows source and native desktop
+run-name: ${{ inputs.candidate_sha && format('Windows candidate {0}', inputs.candidate_sha) || github.event.head_commit.message || github.event.pull_request.title || github.ref_name }}
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'romarr-windows-candidate/**']
+    tags: ['romarr-windows-candidate/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact public fork candidate commit to validate (optional)
+        required: false
+        type: string
   release:
     types: [published]
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref }}
+  group: windows-${{ github.workflow }}-${{ inputs.candidate_sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 permissions:
@@ -27,10 +34,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.candidate_sha || '' }}
+          fetch-depth: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) && 2 || 1 }}
+      - name: Verify and check out staged candidate
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) }}
+        shell: pwsh
+        env:
+          CARRIER_SHA: ${{ github.sha }}
+          CANDIDATE_REF: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = $env:CANDIDATE_REF -creplace '^romarr-windows-candidate/', ''
+          if ($expected -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate ref.' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:CARRIER_SHA) { throw 'Unexpected carrier checkout.' }
+          $parents = (git show --no-patch --format=%P HEAD) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[1] -cne $expected) {
+            throw 'Carrier must point to the exact candidate.'
+          }
+          $carrierTree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the carrier tree.' }
+          $baseTree = git rev-parse "$($parents[0])^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $carrierTree -cne $baseTree) { throw 'Carrier tree differs from the fork base.' }
+          git checkout --detach $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the expected candidate.' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw 'Unexpected candidate checkout.' }
+          Write-Output "Verified Windows candidate: $actual"
+      - name: Verify exact candidate checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.candidate_sha != ''
+        shell: pwsh
+        env:
+          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_CANDIDATE -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Candidate must be a full lowercase commit SHA.'
+          }
+          $checkedOut = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $env:EXPECTED_CANDIDATE) {
+            throw 'Checked out commit does not match the requested candidate.'
+          }
+          Write-Output "Verified Windows candidate: $checkedOut"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Prepare the native launcher
+        id: prepare-native
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -40,7 +90,44 @@ jobs:
           $venv = Join-Path $root 'python environment'
           & .\scripts\start-windows.ps1 -PythonPath (Get-Command python).Source -DataDirectory $data -LibraryPath $library -VenvDirectory $venv -CheckOnly
           if ($LASTEXITCODE -ne 0) { throw 'Native preparation failed' }
+      - name: Test file reports without writing antivirus fixtures
+        id: source-reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:RUNNER_TEMP 'ROMarr native smoke/python environment/Scripts/python.exe'
+          & $python -m pip install pytest
+          if ($LASTEXITCODE -ne 0) { throw 'Report test dependency installation failed' }
+          $report = Join-Path $env:RUNNER_TEMP 'windows-source-smoke.xml'
+          $reportTests = @(
+            'tests/test_file_reports.py'
+            'tests/test_file_report_paths.py'
+            'tests/test_clamav.py'
+            'tests/test_sidecars.py'
+            'tests/test_library.py::test_staged_publication_falls_back_when_windows_denies_hardlinks'
+            'tests/test_quarantine.py::test_restore_uses_no_clobber_rename_when_hardlinks_are_denied'
+          )
+          & $python -m pytest @reportTests --collect-only -q
+          if ($LASTEXITCODE -ne 0) { throw 'Required Windows report/path tests could not be collected' }
+          & $python -m pytest @reportTests -q --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { throw 'Windows report/path checks failed' }
+          [xml]$results = Get-Content -LiteralPath $report -Raw
+          $required = @(
+            'test_windows_native_rename_survives_both_parent_replacements'
+            'test_staged_publication_falls_back_when_windows_denies_hardlinks'
+            'test_restore_uses_no_clobber_rename_when_hardlinks_are_denied'
+            'test_windows_parent_handle_blocks_replacement'
+          )
+          foreach ($name in $required) {
+            $case = @($results.SelectNodes("//testcase[@name='$name']"))
+            if ($case.Count -ne 1 -or $case[0].SelectSingleNode('skipped|failure|error')) {
+              throw "Required Windows case did not pass: $name"
+            }
+            Write-Output "PASS: $name"
+          }
+
       - name: Prove loopback health, authentication and persisted settings
+        id: native-http
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -75,33 +162,34 @@ jobs:
           }
           function Stop-Native($Process) {
             if (-not $Process) { return }
-            $owned = [Collections.Generic.List[Diagnostics.Process]]::new()
-            $owned.Add($Process)
             if (-not $Process.HasExited) {
-              # Retain handles before taskkill so restart waits for Python too.
-              $snapshot = @(Get-CimInstance Win32_Process)
-              $parents = @($Process.Id)
-              while ($parents.Count) {
-                $children = @($snapshot | Where-Object { $_.ParentProcessId -in $parents })
-                $parents = @($children | ForEach-Object { $_.ProcessId })
-                foreach ($child in $children) {
-                  $handle = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-                  if ($handle) { $owned.Add($handle) }
-                }
-              }
               & taskkill.exe /PID $Process.Id /T /F | Out-Null
               $killCode = $LASTEXITCODE
               if ($killCode -ne 0 -and -not $Process.HasExited) {
                 throw "Could not stop the owned launcher tree (taskkill $killCode)."
               }
-            }
-            foreach ($handle in $owned) {
-              if (-not $handle.WaitForExit(10000)) {
-                throw "Owned process $($handle.Id) did not exit before restart."
+              if (-not $Process.WaitForExit(10000)) {
+                throw "Launcher process $($Process.Id) did not exit after taskkill."
               }
-              $handle.Refresh()
-              if (-not $handle.HasExited) { throw "Owned process $($handle.Id) is still running." }
             }
+            # Confirm the actual service listener is released before restarting.
+            # Child process handles can outlive the server briefly on Windows 3.11.
+            $stablePasses = 0
+            for ($attempt = 1; $attempt -le 60; $attempt++) {
+              $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+              if ($listeners.Count -eq 0) {
+                $stablePasses++
+                if ($stablePasses -ge 2) {
+                  Write-Host "PASS: ROMarr listener stopped after $attempt checks."
+                  return
+                }
+              } else {
+                $stablePasses = 0
+                Write-Host "WAIT: listener still active; attempt $attempt/60."
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "ROMarr listener on port $port did not stop within 30 seconds."
           }
           $process = $null
           try {
@@ -130,18 +218,10 @@ jobs:
             Get-ChildItem -LiteralPath $root -Filter '*.log' | ForEach-Object { Get-Content -LiteralPath $_.FullName }
           }
 
-      - name: Test file reports without writing antivirus fixtures
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $python = Join-Path $env:RUNNER_TEMP 'ROMarr native smoke/python environment/Scripts/python.exe'
-          & $python -m pip install pytest
-          if ($LASTEXITCODE -ne 0) { throw 'Report test dependency installation failed' }
-          & $python -m pytest tests/test_file_reports.py tests/test_file_report_paths.py tests/test_clamav.py tests/test_sidecars.py -q
-          if ($LASTEXITCODE -ne 0) { throw 'Windows report/path checks failed' }
 
   desktop:
     name: Native desktop package and EXE proof
+    needs: source-smoke
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -150,6 +230,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.candidate_sha || '' }}
+          fetch-depth: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) && 2 || 1 }}
+      - name: Verify and check out staged candidate
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) }}
+        shell: pwsh
+        env:
+          CARRIER_SHA: ${{ github.sha }}
+          CANDIDATE_REF: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = $env:CANDIDATE_REF -creplace '^romarr-windows-candidate/', ''
+          if ($expected -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate ref.' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:CARRIER_SHA) { throw 'Unexpected carrier checkout.' }
+          $parents = (git show --no-patch --format=%P HEAD) -split ' '
+          if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 2 -or $parents[1] -cne $expected) {
+            throw 'Carrier must point to the exact candidate.'
+          }
+          $carrierTree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the carrier tree.' }
+          $baseTree = git rev-parse "$($parents[0])^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $carrierTree -cne $baseTree) { throw 'Carrier tree differs from the fork base.' }
+          git checkout --detach $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the expected candidate.' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw 'Unexpected candidate checkout.' }
+          Write-Output "Verified Windows candidate: $actual"
+      - name: Verify exact candidate checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.candidate_sha != ''
+        shell: pwsh
+        env:
+          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_CANDIDATE -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Candidate must be a full lowercase commit SHA.'
+          }
+          $checkedOut = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $env:EXPECTED_CANDIDATE) {
+            throw 'Checked out commit does not match the requested candidate.'
+          }
+          Write-Output "Verified Windows candidate: $checkedOut"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -186,6 +308,7 @@ jobs:
           "ROMARR_DESKTOP_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
           "ROMARR_DESKTOP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Run the real native EXE with no external Python or Git
+        id: native-exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -227,6 +350,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Upload desktop ZIP and unsigned MSIX
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.candidate_sha == '')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ROMarr-Windows-desktop-packages

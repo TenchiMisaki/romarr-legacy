@@ -758,26 +758,50 @@ class Store:
         self.save()
         return item
 
-    def settle_parts(self, game: str, platform: str, missing, monitored: bool = True) -> None:
-        """Leave exactly the `missing` package parts of a game on Wanted, in one change.
-
-        Nothing missing drops the entry; otherwise the entry (re-added when an
-        import already fulfilled it, keeping its `monitored` choice) asks for
-        just those parts.
-        """
-        stored = [] if tuple(missing) == ("base",) else list(missing)
+    def ensure_wanted(self, game: str, platform: str, monitored: bool = True,
+                      parts=None) -> WantedItem:
+        """Create a wanted entry for a failed grab without replacing a newer choice."""
+        stored = None if parts is None else ([] if tuple(parts) == ("base",) else list(parts))
         with self._lock:
             item = next((w for w in self.wanted
                          if w.game.lower() == game.lower() and w.platform == platform), None)
-            if not missing:
-                if item is None:
+            if item is not None:
+                return item
+            item = WantedItem(game=game, platform=platform, monitored=monitored,
+                              parts=stored or [])
+            self.wanted.append(item)
+        self.save()
+        return item
+
+    def settle_parts(self, game: str, platform: str, missing, monitored: bool = True,
+                     settled=()) -> None:
+        """Remove settled parts while preserving requests added during an import.
+
+        Nothing missing drops the entry; otherwise the entry (re-added when an
+        import already fulfilled it, keeping its `monitored` choice) asks for
+        the parts that remain. `settled` is the in-flight request completed by
+        the import; current Wanted parts outside it belong to newer requests.
+        """
+        missing = set(missing)
+        settled = set(settled)
+        part_order = ("base", "update", "dlc")
+        with self._lock:
+            item = next((w for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), None)
+            if item is None:
+                if not missing:
                     return
-                self.wanted.remove(item)
-            elif item is None:
-                self.wanted.append(WantedItem(game=game, platform=platform, parts=stored,
-                                              monitored=monitored))
+                remaining = missing
+                item = WantedItem(game=game, platform=platform, monitored=monitored)
+                self.wanted.append(item)
             else:
-                item.parts = stored
+                current = set(item.parts or ("base",))
+                remaining = (current - settled) | missing
+            if not remaining:
+                self.wanted.remove(item)
+            else:
+                item.parts = ([] if remaining == {"base"}
+                              else [part for part in part_order if part in remaining])
         self.save()
 
     def set_preferred_group(self, game: str, platform: str, group: str) -> bool:
@@ -827,6 +851,24 @@ class Store:
         if changed:
             self.save()
         return changed
+
+    def fulfil_base(self, game: str, platform: str) -> bool:
+        """Settle a verified base while retaining any requested update or DLC."""
+        with self._lock:
+            item = next((w for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), None)
+            if item is None:
+                return False
+            current = set(item.parts or ("base",))
+            if "base" not in current:
+                return False
+            remaining = current - {"base"}
+            if remaining:
+                item.parts = [part for part in ("update", "dlc") if part in remaining]
+            else:
+                self.wanted.remove(item)
+        self.save()
+        return True
 
     def unwant(self, game: str, platform: str) -> bool:
         """Drop a request nobody wants any more.

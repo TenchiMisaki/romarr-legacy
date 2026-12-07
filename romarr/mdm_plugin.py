@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
 
+import requests
+
 from . import hub, preinstalled_plugins
 from .mdm import MDM_CATEGORIES, _is_loopback_host
 
@@ -203,6 +205,19 @@ def _validated(config: dict) -> tuple[dict, str]:
             "category": category}, ""
 
 
+def _remote_origin(url: str) -> tuple[str, str, int] | None:
+    """Compare the destination of stored credentials across URL edits."""
+    try:
+        parts = urlsplit(requests.Request("GET", url).prepare().url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        default_port = 443 if parts.scheme == "https" else 80
+        port = parts.port
+        return parts.scheme, parts.hostname, default_port if port is None else port
+    except (ValueError, requests.RequestException):
+        return None
+
+
 def configure(*, mode: str | None = None, remote_url: str | None = None,
               api_token: str | None = None, clear_api_token: bool = False,
               connections: int | str | None = None, category: str | None = None,
@@ -228,6 +243,7 @@ def configure(*, mode: str | None = None, remote_url: str | None = None,
         except Exception:
             return {"ok": False, "error": f"Install the {LABEL} plugin first"}
         config = dict(getattr(plugin, "config", None) or {})
+        old_url = str(config.get("remote_url") or "").strip().rstrip("/")
         for key, value in (("mode", mode), ("remote_url", remote_url),
                            ("connections", connections), ("category", category)):
             if value is not None:
@@ -235,6 +251,8 @@ def configure(*, mode: str | None = None, remote_url: str | None = None,
         clean, problem = _validated(config)
         if problem:
             return {"ok": False, "error": problem}
+        clear_api_token = clear_api_token or (
+            _remote_origin(clean["remote_url"]) != _remote_origin(old_url) and not api_token)
         # The token is saved first and the config only once it is, so a
         # failure never leaves a new address paired with the old token --
         # that pairing would send the old token to a service it was never
@@ -296,14 +314,14 @@ def sync_from_client(submitted: dict, *, home: Path | None = None) -> dict:
     token, clear = token_update(submitted)
     category = str(submitted.get("category") or "").strip().lower()
     result = configure(
-        mode=str(submitted.get("mode") or "cli").strip().lower(),
-        remote_url=str(submitted.get("remote_url") or ""),
+        mode=str(submitted.get("mode") or "cli").strip().lower() if "mode" in submitted else None,
+        remote_url=str(submitted.get("remote_url") or "") if "remote_url" in submitted else None,
         api_token=token, clear_api_token=clear,
         # A torrent row has no connections field; leave the plugin's as it is.
         connections=submitted.get("connections") if kind == "mdm_http" else None,
         # ROMarr's torrent rows default to the label "romarr", which MDM has
         # no category for and ignores; store that as "no category".
-        category=category if category in MDM_CATEGORIES else "",
+        category=(category if category in MDM_CATEGORIES else "") if "category" in submitted else None,
         home=home,
     )
     return {**result, "synced": bool(result.get("ok"))}
@@ -322,7 +340,9 @@ def for_test(submitted: dict, merged: dict) -> dict:
         current = settings()
         if current is not None:
             if submitted.get("api_token") == SECRET_PLACEHOLDER:
-                out["api_token"] = current.api_token
+                target = _remote_origin(str(out.get("remote_url") or "").strip())
+                saved = _remote_origin(current.remote_url)
+                out["api_token"] = current.api_token if target is not None and target == saved else ""
             elif submitted.get("api_token") == "":
                 # An emptied field tests as no token, exactly as Save would
                 # clear it -- not as the row's old token merge_secrets restored.

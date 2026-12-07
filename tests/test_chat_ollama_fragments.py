@@ -8,8 +8,8 @@ class _Resp:
     def __init__(self, chunks):
         self._lines = [json.dumps(c) for c in chunks]
 
-    def iter_lines(self, **kwargs):
-        return iter(line.encode() for line in self._lines)
+    def iter_content(self, chunk_size):
+        return iter((line + "\n").encode() for line in self._lines)
 
     def close(self):
         pass

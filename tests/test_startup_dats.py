@@ -3,6 +3,7 @@ reuse parsed DATs across restarts."""
 import threading
 import time
 import zipfile
+import os
 
 import pytest
 
@@ -115,6 +116,25 @@ def test_a_changed_dat_is_parsed_again(tmp_path, monkeypatch):
     assert len(calls) == 1
     md = next(d for d in svc.dats.dats if d.name == "Sega - Mega Drive")
     assert "Sonic 2 (USA)" in md.games
+
+
+def test_same_size_dat_with_preserved_mtime_invalidates_cache(tmp_path, monkeypatch):
+    dats = _dat_dir(tmp_path)
+    _service(tmp_path, dats)
+    calls = _count_parses(monkeypatch)
+    path = dats / "md.dat"
+    before = path.stat()
+    original = path.read_bytes()
+    changed = original.replace(b"Sonic (USA)", b"Sonix (USA)")
+    assert len(changed) == len(original)
+    path.write_bytes(changed)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    svc = _service(tmp_path, dats)
+
+    assert len(calls) == 1
+    md = next(d for d in svc.dats.dats if d.name == "Sega - Mega Drive")
+    assert "Sonix (USA)" in md.games
 
 
 def test_an_unreadable_cache_entry_is_parsed_again(tmp_path, monkeypatch):

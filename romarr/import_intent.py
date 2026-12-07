@@ -77,7 +77,7 @@ def _preview_import_from_source(source, download, platform, library_root, *,
     keep = None if selected_primaries is None else set(selected_primaries)
     routed = [s for s in sets if keep is None or s.primary in keep]
     folder_routes = (package_routes(source, routed, platform, target, package_title(download, game_title),
-                                    roles=package_roles)
+                                    roles=package_roles, requested_title=game_title)
                      if package_routing else None)
     items = []
     used = set()
@@ -91,6 +91,11 @@ def _preview_import_from_source(source, download, platform, library_root, *,
             ("base", "Platform-compatible ROM set; companions are kept together. Game identity is unverified.", "format-only"))
         header_role = (_nup_role(download, group.primary) or _package_role(source, platform, group.primary)
                        or (_title_id_role(platform, group.primary) if unknown else None))
+        if header_role is None:
+            primary_name = Path(group.primary.replace("\\", "/")).name
+            if game_packages.has_conflicting_ids(primary_name, platform.slug):
+                header_role = ("unknown", "Conflicting platform title IDs require manual classification.",
+                               "unknown")
         if header_role is not None:
             role, evidence, confidence = header_role
             unknown = role == "unknown"
@@ -104,10 +109,12 @@ def _preview_import_from_source(source, download, platform, library_root, *,
                       "selected": (len(sets) == 1 or folder_routes is not None) and not unknown})
     _review_mixed_title_ids(items, platform)
     # Several packages need a person to say how they relate, unless every one
-    # is identified by its header or title ID and they file into one game folder.
+    # is identified by its header and they file into one game folder.
+    unverified_multi = len(sets) > 1 and any(
+        item["confidence"] not in ("header", "title-id") for item in items)
     return {"token": token, "items": items,
             "extras": [n for n in names if n not in used],
-            "requires_review": ((len(sets) > 1 and folder_routes is None)
+            "requires_review": ((len(sets) > 1 and (folder_routes is None or unverified_multi))
                                 or any(i["role"] == "unknown" for i in items)),
             # Package-platform reviews confirm the destination tree their roles produce.
             "package_routing": package_routing,
